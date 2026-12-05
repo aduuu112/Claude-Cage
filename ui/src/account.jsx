@@ -383,6 +383,29 @@ export function AccountGate({ children }) {
               >
                 {busy ? tr("正在解锁…") : creating ? isRemoteClient() ? tr("创建云端账户") : tr("创建本地账户") : tr("解锁 Cage")}
               </button>
+              {creating && !isRemoteClient() && (
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    setError("");
+                    try {
+                      await api("/client/role", { role: "client" });
+                      sessionStorage.removeItem("cage-disconnected-generation");
+                      sessionStorage.removeItem("cage-wirelink-manual-disconnect");
+                      location.reload();
+                    } catch (e) {
+                      setError(e.message || tr("切换角色失败"));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  {tr("这台电脑作为副机？直接连接已有主机")}
+                </button>
+              )}
               {!creating && <button type="button" className="text-button" onClick={() => { setPassword(""); setError(""); setRecovering(true); }}>{tr("忘记密码？")}</button>}
             </fieldset>
           </form>

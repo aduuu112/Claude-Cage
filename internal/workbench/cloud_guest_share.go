@@ -109,8 +109,18 @@ done`
 	return nil
 }
 
+// supportsClientProjectShare reports whether this host's Linux guest supports
+// zero-disk-copy reverse SFTP mounts (Upgrade: cage-sftp-v1 -> guest sshfs).
+// Enabled symmetrically for Linux container hosts and macOS/Windows/Linux Lima guests.
+func (s *Server) supportsClientProjectShare() bool {
+	if runtime.GOOS == "linux" && containerenv.Configured(s.profile) {
+		return true
+	}
+	return runtime.GOOS == "darwin" || runtime.GOOS == "linux" || runtime.GOOS == "windows"
+}
+
 func (s *Server) guestClientShare(w http.ResponseWriter, r *http.Request) {
-	if runtime.GOOS != "linux" || !containerenv.Configured(s.profile) {
+	if !s.supportsClientProjectShare() {
 		http.NotFound(w, r)
 		return
 	}
@@ -166,12 +176,13 @@ func (s *Server) guestClientShare(w http.ResponseWriter, r *http.Request) {
 	// teardown removes it. Never let an old cwd accept writes into the cloud.
 	target := shellescape.Quote(path)
 	setup, finishSetup := context.WithTimeout(ctx, 10*time.Second)
-	_, err := s.guest(setup, "sudo -n install -d -m 0755 "+clientMountRoot+" && sudo -n mkdir -m 000 -- "+target)
+	prepared, err := s.guest(setup, "sudo -n install -d -m 0755 "+clientMountRoot+" && sudo -n mkdir -m 000 -- "+target+" && id -u && id -g")
 	finishSetup()
 	if err != nil {
-		http.Error(w, "无法准备云端容器挂载位置", http.StatusConflict)
+		http.Error(w, "无法准备主机客机挂载位置", http.StatusConflict)
 		return
 	}
+	owner := parseGuestOwner(prepared)
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -195,7 +206,7 @@ func (s *Server) guestClientShare(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	cache := s.preferences.ProjectFileCache
 	s.mu.Unlock()
-	script := "exec sudo -n sshfs -f :/ " + target + ` -o "` + projectShareOptions(nil, cache) + `"`
+	script := "exec sudo -n sshfs -f :/ " + target + ` -o "` + projectShareOptions(owner, cache) + `"`
 	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", script)
 	cmd.Stdout = conn
 	input, err := cmd.StdinPipe()

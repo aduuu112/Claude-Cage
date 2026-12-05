@@ -1,7 +1,9 @@
 import { DNSPreset, SettingsDNSCheck } from "./dns-preset";
 import { MobilePairSettings } from "./mobile-pair-settings";
+import { WireLinkClientSettings, WireLinkHostSettings } from "./wirelink-host-settings";
+import { FileTransferPanel } from "./wirelink-transfer";
 import { ArchivedSessions } from "./cli-sessions";
-import { Smartphone } from "lucide-react";
+import { ArrowLeftRight, Laptop, Smartphone } from "lucide-react";
 import { PasswordVaultSettings } from "./password-vault";
 import { KeyRound } from "lucide-react";
 import { InlineSelect } from "./inline-select";
@@ -99,6 +101,8 @@ const sectionGroups = [
     ["appearance", "外观", Palette],
     ["notifications", "通知", Bell],
     ["mobile", "远程连接", Smartphone],
+    ["wirelink", "多机协同", Laptop],
+    ["transfer", "跨机传输", ArrowLeftRight],
   ],
   [
     ["network", "网络与代理", Globe2],
@@ -131,7 +135,23 @@ export function SettingsPanel({
     [staticDraftOffer, setStaticDraftOffer] = useState(false),
     [jobId, setJobId] = useState(""),
     [submitting, setSubmitting] = useState(false);
-  const localMacVM = Boolean(status.local_vm_storage) && !isRemoteClient() && getClientContext().server_platform === "darwin";
+  const remoteClient = isRemoteClient();
+  const wireLinkDirect = Boolean(remoteClient && getClientContext().wirelink_direct);
+  const [wireLinkEnabled, setWireLinkEnabled] = useState(false);
+  useEffect(() => {
+    if (remoteClient) return;
+    let active = true;
+    api("/wirelink/host")
+      .then((d) => {
+        if (active) setWireLinkEnabled(Boolean(d?.enabled));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [remoteClient]);
+  const showTransferNav = wireLinkDirect || (!remoteClient && wireLinkEnabled) || section === "transfer";
+  const localMacVM = Boolean(status.local_vm_storage) && !remoteClient && getClientContext().server_platform === "darwin";
   const changed =
     JSON.stringify({
       ...draft,
@@ -309,7 +329,9 @@ export function SettingsPanel({
           {sectionGroups.map((group, groupIndex) => (
             <div className="settings-nav-group" key={groupIndex}>
               {groupIndex > 0 && <div className="settings-nav-divider" aria-hidden="true" />}
-              {group.map(([id, label, Icon]) => (
+              {group
+                .filter(([id]) => id !== "transfer" || showTransferNav)
+                .map(([id, label, Icon]) => (
                 <button
                   key={id}
                   className={section === id ? "selected" : ""}
@@ -329,16 +351,40 @@ export function SettingsPanel({
         </nav>
       </aside>
       <div className="settings-main">
-        <div className={section === "archived-sessions" ? "settings-content settings-content--archives" : "settings-content"} ref={contentRef}>
+        <div
+          className={
+            section === "archived-sessions"
+              ? "settings-content settings-content--archives"
+              : section === "transfer"
+                ? "settings-content settings-content--transfer"
+                : "settings-content"
+          }
+          ref={contentRef}
+        >
           {section === "appearance" && <AppearanceSettings />}
           {section === "notifications" && <NotificationSettings />}
           {section === "about" && <AboutSettings />}
           {section === "archived-sessions" && <ArchivedSessions ready={status.ready && !busy} />}
           {section === "vault" && <PasswordVaultSettings onConfirm={onConfirm} onDirty={setAccountDirty} />}
           {section === "account" && <AccountSettings busy={busy} onDirty={setAccountDirty} onConfirm={onConfirm} />}
+          {section === "wirelink" &&
+            (remoteClient ? (
+              <WireLinkClientSettings
+                onConfirm={onConfirm}
+                onOpenTransfer={wireLinkDirect ? () => setSection("transfer") : undefined}
+              />
+            ) : (
+              <WireLinkHostSettings
+                status={status}
+                onConfirm={onConfirm}
+                onOpenTransfer={() => setSection("transfer")}
+                onEnabledChange={setWireLinkEnabled}
+              />
+            ))}
+          {section === "transfer" && <FileTransferPanel onConfirm={onConfirm} />}
           <fieldset className="settings-fields" disabled={busy && !(section === "project" && status.storage_recovery?.required)}>
             {section === "mobile" && (isRemoteClient()
-              ? <section className="section-title"><h3>{tr("连接这台电脑")}</h3><p>{tr("请先切换到这台电脑的本机环境，再生成或管理手机配对码。")}</p></section>
+              ? <section className="section-title"><h3>{tr("远程连接")}</h3><p>{tr("请先切换到这台电脑的本机环境，再生成或管理手机配对码。")}</p></section>
               : <MobilePairSettings onOpenWakeSettings={localMacVM ? () => setSection("project") : undefined} relay={draft.mobile_relay ?? ""} savedRelay={current.mobile_relay ?? ""} onChange={value => update("mobile_relay",value)} onConfirm={onConfirm} />)}
             {section === "network" && (
               <>

@@ -64,7 +64,7 @@ func (s *Server) remoteManifest(w http.ResponseWriter, r *http.Request) {
 		Version: version.Version, Platform: runtime.GOOS, Runtime: kind, Origin: s.origin,
 		Capabilities: map[string]bool{
 			"projects_browse":      true,
-			"client_project_share": runtime.GOOS == "linux" && kind == "container",
+			"client_project_share": s.supportsClientProjectShare(),
 			"remote_plugins":       true,
 			"remote_approvals":     true,
 			"client_plugin_bridge": true,

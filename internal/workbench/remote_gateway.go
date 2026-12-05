@@ -13,6 +13,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/desktop"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
+	"github.com/Lee-xeo/Claude-Cage/internal/wirelink"
 )
 
 const connectionHeader = "X-Cage-Connection"
@@ -22,6 +23,7 @@ type remoteGateway struct {
 	remote         bool
 	clientOnly     bool
 	clientShares   map[string]*clientProjectGrant
+	transferJobs   *transferJobHub
 	pluginServices *remotePluginSessionServices
 	approvalAsk    func(context.Context, string, string) (desktop.Scope, bool)
 	uiApprovalAsk  func(context.Context, uiApprovalRequest) (desktop.Scope, bool)
@@ -70,6 +72,9 @@ type ClientContext struct {
 	HostFingerprint string                     `json:"host_fingerprint,omitempty"`
 	ServerPlatform  string                     `json:"server_platform"`
 	Name            string                     `json:"name,omitempty"`
+	DeviceRole      string                     `json:"device_role,omitempty"`
+	CanSwitchToHost bool                       `json:"can_switch_to_host,omitempty"`
+	WireLinkDirect  bool                       `json:"wirelink_direct,omitempty"`
 }
 
 func (g *remoteGateway) context() ClientContext {
@@ -110,8 +115,20 @@ func (s *Server) clientRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/client/")
+	if path == "role" {
+		s.clientRoleRequest(w, r)
+		return
+	}
+	if strings.HasPrefix(path, "transfer/") {
+		s.clientTransferRequest(w, r, path)
+		return
+	}
 	if path == "ssh-config" {
 		s.clientSSHConfig(w, r)
+		return
+	}
+	if strings.HasPrefix(path, "wirelink/") {
+		s.clientWireLinkRequest(w, r, path)
 		return
 	}
 	if path == "browser-extensions" && (r.Method == http.MethodGet || r.Method == http.MethodPost) {
@@ -135,7 +152,14 @@ func (s *Server) clientRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.Method == "GET" && path == "context":
-		jsonReply(w, g.context())
+		ctxView := g.context()
+		roleSt := s.currentDeviceRole()
+		ctxView.DeviceRole = roleSt.Role
+		ctxView.CanSwitchToHost = roleSt.CanSwitchToHost
+		if sess := s.activeWireLinkSession(requestConnection(r)); sess != nil {
+			ctxView.WireLinkDirect = true
+		}
+		jsonReply(w, ctxView)
 	case r.Method == "GET" && path == "connection":
 		jsonReply(w, g.context().State)
 	case r.Method == "GET" && path == "hosts":
@@ -183,6 +207,7 @@ func (s *Server) clientRequest(w http.ResponseWriter, r *http.Request) {
 			requestError(w, err)
 			return
 		}
+		_ = wirelink.NewClientStore(g.store.ProfileDir()).DeletePSK(id)
 		jsonReply(w, map[string]bool{"ok": true})
 	case r.Method == "POST" && path == "connect":
 		var input struct {
@@ -292,7 +317,7 @@ func (s *Server) routeRemote(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, "请在本机 Cage 窗口处理授权请求", http.StatusForbidden)
 		return true
 	}
-	if remote && (r.URL.Path == "/api/projects/client-share" || r.URL.Path == "/api/host-tools/approvals/channel" || r.URL.Path == "/api/host-tools/approvals/events" || strings.HasPrefix(r.URL.Path, "/api/host-tools/approvals/") || r.URL.Path == "/api/host-tools/client-bridge") {
+	if remote && (strings.HasPrefix(r.URL.Path, "/api/wirelink/") || r.URL.Path == "/api/projects/client-share" || r.URL.Path == "/api/host-tools/approvals/channel" || r.URL.Path == "/api/host-tools/approvals/events" || strings.HasPrefix(r.URL.Path, "/api/host-tools/approvals/") || r.URL.Path == "/api/host-tools/client-bridge") {
 		http.NotFound(w, r)
 		return true
 	}

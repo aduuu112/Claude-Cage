@@ -21,8 +21,9 @@ export function connectionHeaders(path, context = current) {
 }
 
 export const isProjectSharesPath = (path) => path === "/client/project-shares" || path.startsWith("/client/project-shares/");
+export const isTransferPath = (path) => path.startsWith("/client/transfer/");
 export const isClientSessionPath = (path) =>
-  isProjectSharesPath(path) || path === "/client/plugins/sync" || path === "/client/plugins/bridge";
+  isProjectSharesPath(path) || isTransferPath(path) || path === "/client/plugins/sync" || path === "/client/plugins/bridge";
 
 export function runtimeURL(path, context = current) {
   const url = new URL("/api" + path, globalThis.location?.origin || "http://localhost");

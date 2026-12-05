@@ -19,6 +19,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
+	"github.com/Lee-xeo/Claude-Cage/internal/wirelink"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"io"
 	"io/fs"
@@ -68,6 +69,7 @@ type Server struct {
 	clipboardGuestSession                            string
 	agentAwake                                       agentAwakeController
 	phones                                           mobilePairing
+	wirelinkHost                                     *wirelink.HostServer
 	instanceID                                       string
 	clientOnly                                       bool
 	desktopEntry                                     bool
@@ -335,6 +337,8 @@ func serve(configPath string, clientOnly bool, fullConfigPath string) (returned 
 			s.phones.status = "无法恢复手机配对，请移除旧记录后重试"
 		}
 		defer s.stopPhone()
+		s.restoreWireLinkHost()
+		defer s.stopWireLinkHost()
 	}
 	s.identity, err = currentController()
 	if err != nil {
@@ -399,6 +403,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/mobile-pair", s.pairPhone)
 	mux.HandleFunc("DELETE /api/mobile-pair", s.removePhone)
 	mux.HandleFunc("POST /api/mobile/device", s.reportPhoneDevice)
+	s.wireLinkRoutes(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { jsonReply(w, map[string]bool{"ready": true}) })
 	mux.HandleFunc("POST /api/launch", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {

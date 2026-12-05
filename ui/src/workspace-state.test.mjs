@@ -135,6 +135,7 @@ test("orderedProjects places pinned projects first and respects saved order with
   );
   assert.deepEqual(togglePinnedProject(["/p/a"], "/p/b"), ["/p/a", "/p/b"]);
   assert.deepEqual(togglePinnedProject(["/p/a", "/p/b"], "/p/a"), ["/p/b"]);
+  assert.equal(isClientProjectPath("/run/client-projects/0123456789abcdef0123456789abcdef"), true);
   assert.equal(isClientProjectPath("/run/cage-client-projects/0123456789abcdef0123456789abcdef"), true);
   assert.equal(isClientProjectPath("/projects/alpha"), false);
 });

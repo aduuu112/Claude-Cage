@@ -10,6 +10,7 @@ import {
   ArrowLeft,
   Check,
   Computer,
+  Laptop,
   LoaderCircle,
   Plus,
   RefreshCw,
@@ -22,6 +23,7 @@ import { Modal } from "./modal";
 import { applyInterfaceLanguage } from "./interface-language.mjs";
 import { HostForm } from "./remote-host-form";
 import { SSHConfigImport } from "./ssh-config-import";
+import { WireLinkOnboarding } from "./wirelink-onboarding";
 import logo from "./logo.png";
 import "./remote-hosts.css";
 import { translate, useTranslation } from "./interface-language.mjs";
@@ -173,6 +175,13 @@ function Environment({ context, refresh, children }) {
     gateway && local && context.connection?.state !== "connected";
   const ready = (local && !localLost) || active;
   const [expanded, setExpanded] = useState(false);
+  const [advancedSSH, setAdvancedSSH] = useState(false);
+  const disconnectedGeneration = context.connection_id || "disconnected";
+  const [userDisconnected, setUserDisconnected] = useState(
+    () =>
+      sessionStorage.getItem("cage-disconnected-generation") === disconnectedGeneration ||
+      sessionStorage.getItem("cage-wirelink-manual-disconnect") === "1",
+  );
   const [hosts, setHosts] = useState([]);
   const [selected, setSelected] = useState(context.host_id || recent());
   const [form, setForm] = useState(null);
@@ -194,13 +203,18 @@ function Environment({ context, refresh, children }) {
   const awaitingTarget =
     !ready && gateway && !context.client_only && context.mode === "none";
   const [stayInSSH, setStayInSSH] = useState(() =>
-    sessionStorage.getItem("cage-disconnected-generation") === context.connection_id
+    sessionStorage.getItem("cage-disconnected-generation") === disconnectedGeneration
   );
-  const mayEnterLocal = awaitingTarget && !stayInSSH && context.candidate?.mode !== "remote";
+  const deviceRole = context.device_role || (context.client_only ? "client" : "host");
+  const isClientRole = Boolean(context.client_only || deviceRole === "client");
+  const mayEnterLocal =
+    awaitingTarget && !stayInSSH && !isClientRole && context.candidate?.mode !== "remote";
   const windowOnlyChooser = mayEnterLocal && context.window_only && !expanded;
   const existingLocal = localStatus?.known && localStatus.service_running && localStatus.controller_id;
   const defaultLocal = mayEnterLocal && (!context.window_only || (windowOnlyChooser && !context.candidate && existingLocal));
-  const showHosts = expanded || (!ready && !defaultLocal && !windowOnlyChooser);
+  const showWireLinkFirstRun = Boolean(isClientRole && !ready && !advancedSSH);
+  const showHosts =
+    !showWireLinkFirstRun && (expanded || (!ready && !defaultLocal && !windowOnlyChooser));
   const candidate = gateway ? context.candidate : null;
   const verifying = candidate?.connection?.state === "connecting";
   const attempt = candidate?.connection || (!gateway ? context.connection : null);
@@ -278,6 +292,14 @@ function Environment({ context, refresh, children }) {
       clearTimeout(timer);
     };
   }, [gateway, local, showHosts, decision, readLocal]);
+  useEffect(() => {
+    if (ready) {
+      sessionStorage.removeItem("cage-wirelink-manual-disconnect");
+    }
+    if (local && !localLost && deviceRole === "client" && !context.client_only) {
+      api("/client/role", { role: "host" }).catch(() => {});
+    }
+  }, [ready, local, localLost, deviceRole, context.client_only]);
   useEffect(() => {
     if (!ready && !defaultLocal && !acknowledged.current && nativeAvailable()) {
       native("workbenchReady")
@@ -477,9 +499,19 @@ function Environment({ context, refresh, children }) {
     );
     remember(context.host_id || selected);
     setPassword("");
-    setExpanded(true);
+    setUserDisconnected(true);
+    sessionStorage.setItem("cage-wirelink-manual-disconnect", "1");
+    sessionStorage.setItem(
+      "cage-disconnected-generation",
+      next?.connection_id || "disconnected",
+    );
+    if (isClientRole) {
+      setExpanded(false);
+      setAdvancedSSH(false);
+    } else {
+      setExpanded(true);
+    }
     if (gateway) {
-      sessionStorage.setItem("cage-disconnected-generation", next.connection_id);
       setStayInSSH(true);
     }
     await refresh();
@@ -540,6 +572,7 @@ function Environment({ context, refresh, children }) {
   const access = {
     expanded: showHosts,
     open: openSidebar,
+    disconnect: () => act("disconnect", disconnect),
     reconnectLocal: gateway ? () => act("local", () => requestTarget("local", { cancelled: true })) : undefined,
   };
   const showBackground =
@@ -551,7 +584,7 @@ function Environment({ context, refresh, children }) {
       localStatus.service_running);
   return (
     <Navigation.Provider value={access}>
-      {!local && !defaultLocal && <header className="client-toolbar">
+      {!local && !defaultLocal && !showWireLinkFirstRun && <header className="client-toolbar">
         {local ? (
           <Computer size={16} />
         ) : remote ? (
@@ -562,13 +595,17 @@ function Environment({ context, refresh, children }) {
         <strong>{ready ? hostName : "Cage"}</strong>
         {ready && (
           <span className="client-toolbar-hint">
-            {remote ? tr("SSH · 云端运行") : tr("当前工作环境")}
+            {remote
+              ? context.wirelink_direct
+                ? tr("多机协同 · 主机运行")
+                : tr("SSH · 云端运行")
+              : tr("当前工作环境")}
           </span>
         )}
         {ready && !showHosts && (
           <button className="ssh-fallback" onClick={openSidebar}>
             <Server size={15} />
-            {tr("SSH 主机")}
+            {remote && context.wirelink_direct ? tr("切换主机") : tr("SSH 主机")}
           </button>
         )}
       </header>}
@@ -670,7 +707,9 @@ function Environment({ context, refresh, children }) {
                       <span>
                         <strong>{item.name}</strong>
                         <small>
-                          {item.user}@{item.host}:{item.port}
+                          {item.transport === "wirelink"
+                            ? tr("多机协同（WireLink）")
+                            : `${item.user}@${item.host}:${item.port}`}
                         </small>
                       </span>
                       {isConnected && (
@@ -722,18 +761,20 @@ function Environment({ context, refresh, children }) {
                           )
                         )}
                         <div className="remote-button-row">
-                          <button
-                            disabled={Boolean(busy) || hostConnected || verifying}
-                            onClick={() =>
-                              act("edit", async () => {
-                                if (candidate?.connection.host_id === host.id)
-                                  await cancel(candidate);
-                                setForm({ host });
-                              })
-                            }
-                          >
-                            {tr("编辑")}
-                          </button>
+                          {host.transport !== "wirelink" && (
+                            <button
+                              disabled={Boolean(busy) || hostConnected || verifying}
+                              onClick={() =>
+                                act("edit", async () => {
+                                  if (candidate?.connection.host_id === host.id)
+                                    await cancel(candidate);
+                                  setForm({ host });
+                                })
+                              }
+                            >
+                              {tr("编辑")}
+                            </button>
+                          )}
                           <button
                             disabled={Boolean(busy) || hostConnected || verifying}
                             onClick={() =>
@@ -758,6 +799,20 @@ function Environment({ context, refresh, children }) {
                   <button onClick={() => setForm({ host: null })}>
                     <Plus size={14} />
                     {tr("添加主机")}
+                  </button>
+                </div>
+              )}
+              {isClientRole && !ready && (
+                <div className="ssh-local-action">
+                  <button
+                    disabled={Boolean(busy)}
+                    onClick={() => {
+                      setAdvancedSSH(false);
+                      setExpanded(false);
+                    }}
+                  >
+                    <Laptop size={15} />
+                    {tr("返回多机协同")}
                   </button>
                 </div>
               )}
@@ -827,6 +882,35 @@ function Environment({ context, refresh, children }) {
         )}
         {ready ? (
           <div className="client-workbench">{children}</div>
+        ) : showWireLinkFirstRun ? (
+          <WireLinkOnboarding
+            hosts={hosts}
+            recentHostId={recent()}
+            connection={connection}
+            autoConnect={!userDisconnected}
+            canSwitchToHost={Boolean(context.can_switch_to_host && !context.client_only)}
+            onPaired={(savedHost) => {
+              if (savedHost?.id) remember(savedHost.id);
+            }}
+            onReloadHosts={load}
+            onSwitchToHost={async () => {
+              setUserDisconnected(false);
+              setStayInSSH(false);
+              attemptedDefault.current = false;
+              sessionStorage.removeItem("cage-disconnected-generation");
+              sessionStorage.removeItem("cage-wirelink-manual-disconnect");
+              await load();
+              await refresh();
+            }}
+            refresh={async () => {
+              setUserDisconnected(false);
+              sessionStorage.removeItem("cage-disconnected-generation");
+              sessionStorage.removeItem("cage-wirelink-manual-disconnect");
+              await load();
+              await refresh();
+            }}
+            onShowAdvancedSSH={() => setAdvancedSSH(true)}
+          />
         ) : defaultLocal && !error && candidate?.connection?.state !== "failed" && !expanded ? (
           <div className="client-loading" role="status">{tr("正在打开 Cage 工作台…")}</div>
         ) : (
@@ -867,6 +951,23 @@ function Environment({ context, refresh, children }) {
                   <button disabled={Boolean(busy)} onClick={openSidebar}>
                     <Server size={16} />
                     {tr("连接 SSH 主机")}
+                  </button>
+                )}
+                {!context.client_only && !showHosts && (
+                  <button
+                    disabled={Boolean(busy)}
+                    onClick={() =>
+                      act("role-client", async () => {
+                        await api("/client/role", { role: "client" });
+                        setUserDisconnected(false);
+                        setAdvancedSSH(false);
+                        await load();
+                        await refresh();
+                      })
+                    }
+                  >
+                    <Laptop size={16} />
+                    {tr("作为副机连接主机")}
                   </button>
                 )}
               </div>

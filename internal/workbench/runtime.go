@@ -218,7 +218,7 @@ func (s *Server) attach() error {
 	if err = s.setBrowserHome(ctx, credentials.Token, home); err != nil {
 		return err
 	}
-	if containerenv.Configured(s.profile) {
+	if s.supportsClientProjectShare() {
 		if err := s.recoverClientMounts(ctx); err != nil {
 			return err
 		}

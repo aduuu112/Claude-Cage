@@ -75,6 +75,7 @@ import {
   splitTab,
   projectName,
   projectGroups,
+  rememberClientProjectName,
   togglePinnedProject,
   readProjectAppearances,
   persistProjectAppearance,
@@ -382,9 +383,23 @@ function App() {
     .map(key => pages.find(page => page.key === key && page.floating))
     .filter(Boolean);
   const clientConnectionId = currentClient.connection_id || "local";
+  const clientShareSupported = isRemoteClient() && Boolean(currentClient.connection?.manifest?.capabilities?.client_project_share);
+  const [, setClientSharesRevision] = useState(0);
   useEffect(() => {
     setFloatingPluginViews([]);
   }, [clientConnectionId]);
+  useEffect(() => {
+    if (!clientShareSupported) return;
+    let live = true;
+    api("/client/project-shares")
+      .then(({ shares }) => {
+        if (!live || !Array.isArray(shares) || shares.length === 0) return;
+        shares.forEach(rememberClientProjectName);
+        setClientSharesRevision((v) => v + 1);
+      })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [clientShareSupported, clientConnectionId]);
   const openPluginView = (page) => {
     if (page.floating) {
       setFloatingPluginViews(current =>

@@ -41,8 +41,9 @@ export function ProjectDialog({
   const remote = isRemoteClient();
   const context = getClientContext();
   const canShare = remote && nativeAvailable() && context.connection?.manifest?.capabilities?.client_project_share === true;
+  const isWireLinkHost = Boolean(context.wirelink_direct) || context.connection?.manifest?.platform === "darwin";
   const [shares, setShares] = useState([]);
-  const [writeAccess, setWriteAccess] = useState(false);
+  const [writeAccess, setWriteAccess] = useState(isWireLinkHost);
   const [sharing, setSharing] = useState(false);
   useEffect(() => {
     if (!canShare) return;
@@ -243,13 +244,13 @@ export function ProjectDialog({
       >
         <p>{adding ? tr("为项目命名，并添加需要一起使用的文件夹。") : activate ? tr("选择要打开的项目，或添加新项目。") : tr("从 Cage 项目列表选择工作目录。新项目由 Cage 授权并共享。")}</p>
         {canShare && <>
-          <button type="button" className="quiet-button project-picker-add" onClick={() => { setSharing(!sharing); setWriteAccess(false); }} disabled={busy} aria-expanded={sharing}>
-            <FolderOpen size={16} />{tr("共享本机项目…")}
+          <button type="button" className="quiet-button project-picker-add" onClick={() => { setSharing(!sharing); setWriteAccess(isWireLinkHost); }} disabled={busy} aria-expanded={sharing}>
+            <FolderOpen size={16} />{isWireLinkHost ? tr("选择本机文件夹（零拷贝直连主机）…") : tr("共享本机项目…")}
           </button>
           {sharing && <fieldset className="project-picker-list project-permissions" disabled={busy}>
-            <legend>{tr("共享给")}{context.name || tr("当前云端 Cage")}</legend>
-            <p className="field-help">{tr("云端按需读取项目。目录外访问和链接受限，断开连接后共享结束。")}</p>
-            <label><input type="checkbox" checked={writeAccess} onChange={(e) => setWriteAccess(e.target.checked)} />{tr("允许云端修改和删除本机项目文件")}</label>
+            <legend>{tr("共享给")}{context.name || (isWireLinkHost ? tr("当前主机") : tr("当前云端 Cage"))}</legend>
+            <p className="field-help">{isWireLinkHost ? tr("主机按需直读本机项目（零额外磁盘占用）。目录外访问受限，断开连接后共享立即结束。") : tr("云端按需读取项目。目录外访问和链接受限，断开连接后共享结束。")}</p>
+            <label><input type="checkbox" checked={writeAccess} onChange={(e) => setWriteAccess(e.target.checked)} />{isWireLinkHost ? tr("允许主机里的 Claude 修改和删除本机项目文件（推荐）") : tr("允许云端修改和删除本机项目文件")}</label>
             <button type="button" onClick={share}>{tr("选择本机文件夹…")}</button>
           </fieldset>}
         </>}

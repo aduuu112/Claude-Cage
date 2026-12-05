@@ -24,17 +24,28 @@ type HostKey struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
+type WireLinkProfile struct {
+	InstanceID   string   `json:"instance_id"`
+	HostWGPubKey string   `json:"host_wg_public_key"`
+	HostSPKIPin  string   `json:"host_spki_pin"`
+	HostWGIP     string   `json:"host_wg_ip"`
+	ClientWGIP   string   `json:"client_wg_ip"`
+	Endpoints    []string `json:"endpoints,omitempty"`
+}
+
 type HostProfile struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	Host       string     `json:"host"`
-	Port       int        `json:"port"`
-	User       string     `json:"user"`
-	Platform   string     `json:"platform,omitempty"`
-	Auth       AuthConfig `json:"auth"`
-	HostKey    *HostKey   `json:"host_key,omitempty"`
-	Executable string     `json:"executable,omitempty"`
-	ConfigPath string     `json:"config_path,omitempty"`
+	ID         string           `json:"id"`
+	Name       string           `json:"name"`
+	Transport  string           `json:"transport,omitempty"`
+	Host       string           `json:"host"`
+	Port       int              `json:"port"`
+	User       string           `json:"user"`
+	Platform   string           `json:"platform,omitempty"`
+	Auth       AuthConfig       `json:"auth"`
+	HostKey    *HostKey         `json:"host_key,omitempty"`
+	Executable string           `json:"executable,omitempty"`
+	ConfigPath string           `json:"config_path,omitempty"`
+	WireLink   *WireLinkProfile `json:"wirelink,omitempty"`
 }
 
 type PublicManifest struct {
@@ -103,13 +114,14 @@ func failure(code, message string) error { return &Error{Code: code, Message: me
 // suitable for HTTP reverse proxies, including WebSocket upgrades and SSE.
 // Its URL must use Origin; it injects the private upstream session cookie.
 type Session struct {
-	Ref       ConnectionRef
-	Manifest  PublicManifest
-	Client    *http.Client
-	Transport http.RoundTripper
-	Context   context.Context
-	Origin    string
-	close     func() error
+	Ref          ConnectionRef
+	Manifest     PublicManifest
+	Client       *http.Client
+	Transport    http.RoundTripper
+	WireLinkHTTP *http.Client
+	Context      context.Context
+	Origin       string
+	close        func() error
 }
 
 func (s *Session) Close() error {

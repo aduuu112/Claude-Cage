@@ -73,13 +73,22 @@ func (m *Manager) Connect(hostID string, secrets ConnectSecrets) (ConnectionStat
 
 func (m *Manager) run(ctx context.Context, p HostProfile, id string, secrets ConnectSecrets) {
 	defer clear(secrets.Passphrase)
-	session, err := connect(ctx, p, secrets, func(phase string) {
+	phaseUpdate := func(phase string) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		if m.state.ConnectionID == id && m.state.State == "connecting" {
 			m.state.Phase = phase
 		}
-	})
+	}
+	var (
+		session *Session
+		err     error
+	)
+	if p.Transport == "wirelink" {
+		session, err = connectWireLink(ctx, m.store.ProfileDir(), p, phaseUpdate)
+	} else {
+		session, err = connect(ctx, p, secrets, phaseUpdate)
+	}
 	m.mu.Lock()
 	if m.state.ConnectionID != id || m.state.State != "connecting" || ctx.Err() != nil {
 		m.mu.Unlock()

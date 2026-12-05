@@ -17,6 +17,7 @@ import (
 	"sync"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/wirelink"
 )
 
 var uuidPattern = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
@@ -41,6 +42,8 @@ func NewStore(profileDir string) *Store {
 	lock, _ := storeLocks.LoadOrStore(filepath.Clean(profileDir), &sync.Mutex{})
 	return &Store{profile: profileDir, mu: lock.(*sync.Mutex)}
 }
+
+func (s *Store) ProfileDir() string { return s.profile }
 
 func newID() string {
 	var raw [16]byte
@@ -81,23 +84,69 @@ func normalizeProfile(p HostProfile) (HostProfile, error) {
 	p.Name = strings.TrimSpace(p.Name)
 	p.Host = strings.TrimSpace(p.Host)
 	p.User = strings.TrimSpace(p.User)
+	p.Transport = strings.TrimSpace(p.Transport)
+	if p.Transport == "" {
+		p.Transport = "ssh"
+	}
+	if p.Transport != "ssh" && p.Transport != "wirelink" {
+		return p, failure("invalid_profile", "不支持的远程连接传输方式")
+	}
 	if p.Platform == "" {
-		p.Platform = "linux"
+		if p.Transport == "wirelink" {
+			p.Platform = "darwin"
+		} else {
+			p.Platform = "linux"
+		}
 	}
-	if p.Platform != "linux" && p.Platform != "windows" {
-		return p, failure("invalid_profile", "远程主机系统需要选择 Linux 或 Windows")
-	}
-	if p.Port == 0 {
-		p.Port = 22
-	}
-	if p.Executable == "" {
-		p.Executable = "cage"
+	if p.Platform != "linux" && p.Platform != "windows" && p.Platform != "darwin" {
+		return p, failure("invalid_profile", "远程主机系统需要选择 Linux、macOS 或 Windows")
 	}
 	if p.ID != "" && !uuidPattern.MatchString(p.ID) {
 		return p, failure("invalid_profile", "主机标识无效")
 	}
 	if p.Name == "" || len(p.Name) > 200 || hasControl(p.Name) {
 		return p, failure("invalid_profile", "请填写有效的主机名称")
+	}
+	if p.Transport == "wirelink" {
+		if p.WireLink == nil {
+			return p, failure("invalid_profile", "缺少 WireLink 主机配置")
+		}
+		wl := *p.WireLink
+		if !instancePattern.MatchString(wl.InstanceID) {
+			return p, failure("invalid_profile", "主机实例标识无效")
+		}
+		if _, err := wirelink.DecodeWGKey(wl.HostWGPubKey); err != nil {
+			return p, failure("invalid_profile", "主机 WireGuard 公钥无效")
+		}
+		if _, err := wirelink.ValidateSPKIPin(wl.HostSPKIPin); err != nil {
+			return p, failure("invalid_profile", "主机 SPKI 指纹无效")
+		}
+		if net.ParseIP(wl.HostWGIP) == nil || net.ParseIP(wl.ClientWGIP) == nil {
+			return p, failure("invalid_profile", "主机隧道地址无效")
+		}
+		if p.Host == "" && len(wl.Endpoints) > 0 {
+			if h, portStr, err := net.SplitHostPort(wl.Endpoints[0]); err == nil {
+				p.Host = h
+				if pt, perr := net.LookupPort("udp", portStr); perr == nil && p.Port == 0 {
+					p.Port = pt
+				}
+			}
+		}
+		if p.Port == 0 {
+			p.Port = wirelink.DefaultListenPort
+		}
+		p.WireLink = &wl
+		p.Auth = AuthConfig{}
+		p.HostKey = nil
+		p.Executable = ""
+		p.ConfigPath = ""
+		return p, nil
+	}
+	if p.Port == 0 {
+		p.Port = 22
+	}
+	if p.Executable == "" {
+		p.Executable = "cage"
 	}
 	if p.Host == "" || len(p.Host) > 253 || (net.ParseIP(p.Host) == nil && !hostnamePattern.MatchString(p.Host)) || strings.Contains(p.Host, "..") {
 		return p, failure("invalid_profile", "请填写主机名或 IP 地址")
