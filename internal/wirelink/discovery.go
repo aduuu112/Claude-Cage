@@ -3,12 +3,15 @@ package wirelink
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/net/ipv4"
 )
 
 const (
@@ -65,12 +68,7 @@ func LocalEndpointHints(port int) []string {
 	var out []scored
 	seen := map[string]bool{}
 	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		lower := strings.ToLower(iface.Name)
-		// Skip container/VM virtual bridges so clients don't waste probes on unreachable internal bridges.
-		if strings.HasPrefix(lower, "docker") || strings.HasPrefix(lower, "br-") || strings.HasPrefix(lower, "veth") || strings.HasPrefix(lower, "bridge") || strings.HasPrefix(lower, "awdl") || strings.HasPrefix(lower, "llw") {
+		if isIgnoredLANInterface(iface) {
 			continue
 		}
 		addrs, err := iface.Addrs()
@@ -121,6 +119,82 @@ type DiscoveryResponder struct {
 	done chan struct{}
 }
 
+// isIgnoredLANInterface filters out loopback and virtual bridge interfaces
+// so LAN discovery and endpoint hints target real Wi-Fi/Ethernet/VPN adapters.
+func isIgnoredLANInterface(iface net.Interface) bool {
+	if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		return true
+	}
+	lower := strings.ToLower(iface.Name)
+	return strings.HasPrefix(lower, "docker") ||
+		strings.HasPrefix(lower, "br-") ||
+		strings.HasPrefix(lower, "veth") ||
+		strings.HasPrefix(lower, "bridge") ||
+		strings.HasPrefix(lower, "awdl") ||
+		strings.HasPrefix(lower, "llw")
+}
+
+// subnetBroadcastIP computes the IPv4 directed broadcast address (ip | ^mask)
+// for a LAN subnet, returning nil for /31, /32, or non-IPv4 networks.
+func subnetBroadcastIP(ipNet *net.IPNet) net.IP {
+	if ipNet == nil {
+		return nil
+	}
+	ip4 := ipNet.IP.To4()
+	if ip4 == nil {
+		return nil
+	}
+	mask := ipNet.Mask
+	if len(mask) == net.IPv6len {
+		mask = mask[12:]
+	}
+	if len(mask) != net.IPv4len {
+		return nil
+	}
+	ones, bits := net.IPMask(mask).Size()
+	if bits != 32 || ones <= 0 || ones >= 31 {
+		return nil
+	}
+	bcast := make(net.IP, net.IPv4len)
+	for i := 0; i < net.IPv4len; i++ {
+		bcast[i] = ip4[i] | ^mask[i]
+	}
+	return bcast
+}
+
+func activeLANInterfaces() []net.Interface {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var out []net.Interface
+	for _, iface := range ifaces {
+		if isIgnoredLANInterface(iface) {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		hasV4 := false
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip4 := ipNet.IP.To4()
+			if ip4 != nil && !ip4.IsLoopback() && !ip4.IsLinkLocalUnicast() && !ip4.IsMulticast() {
+				hasV4 = true
+				break
+			}
+		}
+		if hasV4 {
+			out = append(out, iface)
+		}
+	}
+	return out
+}
+
 // StartDiscoveryResponder starts listening on UDP :51830 (multicast + broadcast).
 // It silently ignores malformed packets and stops cleanly when ctx is canceled.
 func StartDiscoveryResponder(ctx context.Context, provider func() (DiscoveryAnnouncement, bool)) (*DiscoveryResponder, error) {
@@ -128,16 +202,33 @@ func StartDiscoveryResponder(ctx context.Context, provider func() (DiscoveryAnno
 	if err != nil {
 		return nil, err
 	}
+	maddr, merr := net.ResolveUDPAddr("udp4", DiscoveryMulticastAddr)
 	conn, err := net.ListenUDP("udp4", addr)
 	if err != nil {
 		// Non-fatal fallback: try multicast listener if port bind failed.
-		maddr, merr := net.ResolveUDPAddr("udp4", DiscoveryMulticastAddr)
 		if merr != nil {
 			return nil, err
 		}
 		conn, err = net.ListenMulticastUDP("udp4", nil, maddr)
 		if err != nil {
 			return nil, err
+		}
+	} else if merr == nil {
+		// Join the LAN multicast group on every active IPv4 interface so multicast
+		// probes from Windows/macOS/Linux companions are accepted alongside broadcasts.
+		pc := ipv4.NewPacketConn(conn)
+		joined := false
+		for _, iface := range activeLANInterfaces() {
+			if iface.Flags&net.FlagMulticast == 0 {
+				continue
+			}
+			ifaceCopy := iface
+			if jerr := pc.JoinGroup(&ifaceCopy, maddr); jerr == nil {
+				joined = true
+			}
+		}
+		if !joined {
+			_ = pc.JoinGroup(nil, maddr)
 		}
 	}
 	r := &DiscoveryResponder{conn: conn, done: make(chan struct{})}
@@ -211,9 +302,31 @@ func DiscoverHosts(ctx context.Context, timeout time.Duration) ([]DiscoveredHost
 	_ = conn.SetReadDeadline(deadline)
 
 	targets := discoveryTargets()
+	maddr, _ := net.ResolveUDPAddr("udp4", DiscoveryMulticastAddr)
+	mcastIfaces := activeLANInterfaces()
+	pc := ipv4.NewPacketConn(conn)
+	_ = pc.SetMulticastTTL(1)
+
 	sendOnce := func() {
 		for _, target := range targets {
 			_, _ = conn.WriteToUDP(payload, target)
+		}
+		if maddr != nil {
+			sentMcast := false
+			for _, iface := range mcastIfaces {
+				if iface.Flags&net.FlagMulticast == 0 {
+					continue
+				}
+				ifaceCopy := iface
+				if err := pc.SetMulticastInterface(&ifaceCopy); err == nil {
+					if _, err := conn.WriteToUDP(payload, maddr); err == nil {
+						sentMcast = true
+					}
+				}
+			}
+			if !sentMcast {
+				_, _ = conn.WriteToUDP(payload, maddr)
+			}
 		}
 	}
 	sendOnce()
@@ -238,11 +351,24 @@ func DiscoverHosts(ctx context.Context, timeout time.Duration) ([]DiscoveredHost
 
 	found := map[string]DiscoveredHost{}
 	buf := make([]byte, 2048)
+	transientErrs := 0
 	for {
 		n, peer, err := conn.ReadFromUDP(buf)
 		if err != nil {
-			break
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				break
+			}
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				break
+			}
+			transientErrs++
+			if transientErrs > 8 {
+				break
+			}
+			continue
 		}
+		transientErrs = 0
 		var ann DiscoveryAnnouncement
 		if json.Unmarshal(buf[:n], &ann) != nil || ann.Op != "announce" || ann.Version != 1 || ann.Nonce != nonce {
 			continue
@@ -272,15 +398,36 @@ func DiscoverHosts(ctx context.Context, timeout time.Duration) ([]DiscoveredHost
 
 func discoveryTargets() []*net.UDPAddr {
 	var targets []*net.UDPAddr
-	if m, err := net.ResolveUDPAddr("udp4", DiscoveryMulticastAddr); err == nil {
-		targets = append(targets, m)
+	seen := map[string]bool{}
+	add := func(host string) {
+		addrStr := net.JoinHostPort(host, strconv.Itoa(DiscoveryPort))
+		if seen[addrStr] {
+			return
+		}
+		if resolved, err := net.ResolveUDPAddr("udp4", addrStr); err == nil {
+			seen[addrStr] = true
+			targets = append(targets, resolved)
+		}
 	}
-	if b, err := net.ResolveUDPAddr("udp4", fmt.Sprintf("255.255.255.255:%d", DiscoveryPort)); err == nil {
-		targets = append(targets, b)
+	// Subnet directed broadcast for every active LAN IPv4 adapter (reliable across
+	// multi-homed Windows/macOS machines with WSL/Hyper-V/VPN virtual adapters).
+	for _, iface := range activeLANInterfaces() {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			if bcast := subnetBroadcastIP(ipNet); bcast != nil {
+				add(bcast.String())
+			}
+		}
 	}
+	add("255.255.255.255")
 	// Also include loopback for single-machine testing / local discovery.
-	if l, err := net.ResolveUDPAddr("udp4", fmt.Sprintf("127.0.0.1:%d", DiscoveryPort)); err == nil {
-		targets = append(targets, l)
-	}
+	add("127.0.0.1")
 	return targets
 }

@@ -357,3 +357,34 @@ func TestResilientBindWrapsTransientReceiveErrorsAndRetriesOpen(t *testing.T) {
 		t.Fatalf("expected net.ErrClosed after Close(), got %v", closedErr)
 	}
 }
+
+func TestSubnetBroadcastIP(t *testing.T) {
+	cases := []struct {
+		cidr string
+		want string
+	}{
+		{"192.168.1.42/24", "192.168.1.255"},
+		{"10.0.12.5/16", "10.0.255.255"},
+		{"172.16.0.10/20", "172.16.15.255"},
+		{"192.168.1.5/32", ""},
+		{"192.168.1.5/31", ""},
+		{"fe80::1/64", ""},
+	}
+	for _, tc := range cases {
+		ip, ipNet, err := net.ParseCIDR(tc.cidr)
+		if err != nil {
+			t.Fatalf("ParseCIDR(%q): %v", tc.cidr, err)
+		}
+		ipNet.IP = ip
+		got := subnetBroadcastIP(ipNet)
+		if tc.want == "" {
+			if got != nil {
+				t.Fatalf("subnetBroadcastIP(%q) = %v, want nil", tc.cidr, got)
+			}
+			continue
+		}
+		if got == nil || got.String() != tc.want {
+			t.Fatalf("subnetBroadcastIP(%q) = %v, want %s", tc.cidr, got, tc.want)
+		}
+	}
+}

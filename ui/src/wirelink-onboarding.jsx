@@ -36,17 +36,32 @@ export function WireLinkOnboarding({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const autoAttempted = useRef(false);
+  const mountedRef = useRef(true);
+  const scanningRef = useRef(false);
+  const scannedForViewRef = useRef(false);
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
   const inputRef = useRef(null);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const scan = useCallback(async () => {
+    if (scanningRef.current) return;
+    scanningRef.current = true;
     setScanning(true);
     try {
       const res = await api("/client/wirelink/discover");
-      setDiscovered(res?.hosts || []);
+      if (mountedRef.current) setDiscovered(res?.hosts || []);
     } catch {
-      setDiscovered([]);
+      if (mountedRef.current) setDiscovered([]);
     } finally {
-      setScanning(false);
+      scanningRef.current = false;
+      if (mountedRef.current) setScanning(false);
     }
   }, []);
 
@@ -57,26 +72,38 @@ export function WireLinkOnboarding({
       sessionStorage.removeItem("cage-wirelink-manual-disconnect");
       try {
         await api("/client/wirelink/quick-reconnect", { host_id: hostId || "" });
-        await refresh?.();
+        await refreshRef.current?.();
       } catch (e) {
-        setError(e.message || tr("无法自动连接到主机，请确认主机已开机且 Cage 正在运行"));
+        if (mountedRef.current) {
+          setError(e.message || tr("无法自动连接到主机，请确认主机已开机且 Cage 正在运行"));
+        }
       } finally {
-        setSubmitting(false);
+        if (mountedRef.current) setSubmitting(false);
       }
     },
-    [refresh, tr],
+    [tr],
   );
 
+  const primaryHostId = primaryHost?.id || "";
+  const inPairingView = !primaryHostId || showRepair;
+
   useEffect(() => {
-    if (primaryHost && !showRepair && autoConnect && !autoAttempted.current && connection?.state !== "connecting") {
+    if (primaryHostId && !showRepair && autoConnect && !autoAttempted.current && connection?.state !== "connecting") {
       autoAttempted.current = true;
-      void quickReconnect(primaryHost.id);
+      void quickReconnect(primaryHostId);
+    }
+  }, [primaryHostId, showRepair, autoConnect, connection?.state, quickReconnect]);
+
+  useEffect(() => {
+    if (!inPairingView) {
+      scannedForViewRef.current = false;
       return;
     }
-    if (!primaryHost || showRepair) {
+    if (!scannedForViewRef.current) {
+      scannedForViewRef.current = true;
       void scan();
     }
-  }, [primaryHost, showRepair, autoConnect, connection?.state, quickReconnect, scan]);
+  }, [inPairingView, scan]);
 
   const submitPair = async (event) => {
     event?.preventDefault();

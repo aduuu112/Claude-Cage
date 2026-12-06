@@ -257,6 +257,7 @@ function Environment({ context, refresh, children }) {
     return hosts;
   }, []);
   const statusSerial = useRef(0);
+  const localStatusText = useRef("");
   const readLocal = useCallback(async () => {
     const id = ++statusSerial.current;
     let result;
@@ -265,8 +266,13 @@ function Environment({ context, refresh, children }) {
     } catch {
       result = unknown();
     }
-    if (shellPresent.current && id === statusSerial.current)
-      setLocalStatus(result);
+    if (shellPresent.current && id === statusSerial.current) {
+      const text = JSON.stringify(result);
+      if (text !== localStatusText.current) {
+        localStatusText.current = text;
+        setLocalStatus(result);
+      }
+    }
     return result;
   }, []);
   useEffect(() => {
@@ -569,6 +575,13 @@ function Environment({ context, refresh, children }) {
       {tr("返回本机解锁")}
     </button>
   );
+  const refreshOnboarding = useCallback(async () => {
+    setUserDisconnected(false);
+    sessionStorage.removeItem("cage-disconnected-generation");
+    sessionStorage.removeItem("cage-wirelink-manual-disconnect");
+    await load();
+    await refresh();
+  }, [load, refresh]);
   const switchToCompanion = !context.client_only
     ? () =>
         act("role-client", async () => {
@@ -922,13 +935,7 @@ function Environment({ context, refresh, children }) {
               await load();
               await refresh();
             }}
-            refresh={async () => {
-              setUserDisconnected(false);
-              sessionStorage.removeItem("cage-disconnected-generation");
-              sessionStorage.removeItem("cage-wirelink-manual-disconnect");
-              await load();
-              await refresh();
-            }}
+            refresh={refreshOnboarding}
             onShowAdvancedSSH={() => setAdvancedSSH(true)}
           />
         ) : defaultLocal && !error && candidate?.connection?.state !== "failed" && !expanded ? (
