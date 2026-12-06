@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, ChevronLeft, LoaderCircle, ShieldCheck } from "lucide-react";
+import { Check, ChevronLeft, Laptop, LoaderCircle, ShieldCheck } from "lucide-react";
 import { api, native, nativeAvailable } from "./api";
 import { isRemoteClient } from "./client-context.mjs";
 import { useAccount } from "./account";
@@ -331,7 +331,20 @@ function Initialization({ initial, onComplete }) {
           <button className="primary" disabled={busy || !mirrorChoice || Boolean(connectionError)} onClick={() => install(mirrorChoice)}>{tr("使用所选软件源并开始安装")}</button></section>}
         {error && <p className="initialization-notice" role="alert"><SafetyMessage message={error} /></p>}
         <footer className="initialization-actions">
-          {step === "system" ? <span /> : <button className="text-button" disabled={busy} onClick={back}><ChevronLeft size={16} />{tr("上一步")}</button>}
+          {step === "system" ? (
+            navigation?.switchToCompanion ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => navigation.switchToCompanion()}
+              >
+                <Laptop size={16} />
+                {tr("作为副机连接主机")}
+              </button>
+            ) : <span />
+          ) : (
+            <button className="text-button" disabled={busy} onClick={back}><ChevronLeft size={16} />{tr("上一步")}</button>
+          )}
           {step === "system" && <button className="primary" disabled={busy || !storage?.directory.trim() || (storage.location.missing && storage.directory.trim() === storage.location.directory) || choice === undefined || !validGuestChoice(choice) || Boolean(connectionError)} onClick={nextFromSystem}>{submitting && <LoaderCircle size={16} className="spin" />}{tr("下一步：配置代理")}</button>}
           {step === "proxy" && (
             <div className="initialization-proxy-cta">
@@ -347,7 +360,13 @@ function Initialization({ initial, onComplete }) {
           {step === "install" && showReady && <button className="primary" disabled={busy || Boolean(connectionError)} aria-busy={entering} onClick={enter}>{entering && <LoaderCircle size={16} className="spin" />}{tr(entering ? "正在进入…" : "进入工作台")}</button>}
         </footer>
       </>}
-      <div className="initialization-support"><button className="text-button" aria-expanded={help} onClick={() => setHelp(!help)}>{tr("日志与诊断")}</button>{navigation && !busy && <button className="text-button" onClick={() => navigation.open()}>{tr("只连接 SSH 主机")}</button>}</div>
+      <div className="initialization-support">
+        <button className="text-button" aria-expanded={help} onClick={() => setHelp(!help)}>{tr("日志与诊断")}</button>
+        {navigation && !busy && <button className="text-button" onClick={() => navigation.open()}>{tr("只连接 SSH 主机")}</button>}
+        {step !== "system" && navigation?.switchToCompanion && !busy && (
+          <button className="text-button" onClick={() => navigation.switchToCompanion()}>{tr("作为副机连接主机")}</button>
+        )}
+      </div>
       {help && <DiagnosticSettings />}
     </section>
     {details && <Modal title={tr("初始化操作详情")} onClose={() => setDetails(false)}><InitializationDetails status={status} /></Modal>}

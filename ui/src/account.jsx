@@ -13,12 +13,14 @@ import {
   Eye,
   EyeOff,
   Fingerprint,
+  Laptop,
   LockKeyhole,
   LogOut,
   Settings,
 } from "lucide-react";
 import { api, native, nativeAvailable, writeClipboard } from "./api";
 import { getClientContext, isRemoteClient } from "./client-context.mjs";
+import { useSSHNavigation } from "./remote-hosts";
 import logo from "./logo.png";
 import "./account.css";
 import { Modal } from "./modal";
@@ -194,6 +196,25 @@ function PasswordField({
 export function AccountGate({ children }) {
   const tr = useTranslation();
   const { account, error: connectionError, refresh, act, deviceSupport, deviceAction, setDeviceNotice, recovery } = useAccount();
+  const navigation = useSSHNavigation();
+  const switchToCompanion = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      if (navigation?.switchToCompanion) {
+        await navigation.switchToCompanion();
+      } else {
+        await api("/client/role", { role: "client" });
+        sessionStorage.removeItem("cage-disconnected-generation");
+        sessionStorage.removeItem("cage-wirelink-manual-disconnect");
+        location.reload();
+      }
+    } catch (e) {
+      setError(e.message || tr("切换角色失败"));
+    } finally {
+      setBusy(false);
+    }
+  };
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
@@ -313,6 +334,12 @@ export function AccountGate({ children }) {
         {account?.trusted_local && <div className="account-trust-choice">
           <p>{localDesktop() ? tr("使用当前系统用户的本机信任凭据进入工作区。") : tr("请回到受信任的桌面设置账户密码，再从此处登录。")}</p>
           {localDesktop() && <button className="quiet-button" disabled={busy} onClick={() => enterTrusted("resume")}>{busy ? tr("正在进入…") : tr("重新进入本机工作区")}</button>}
+          {localDesktop() && navigation?.switchToCompanion && (
+            <button type="button" className="quiet-button" disabled={busy} onClick={switchToCompanion}>
+              <Laptop size={16} />
+              {tr("作为副机连接主机")}
+            </button>
+          )}
         </div>}
         {account?.trusted_local && error && <p className="account-error" role="alert">{tr(error)}</p>}
         {account && !account.trusted_local && (
@@ -383,26 +410,14 @@ export function AccountGate({ children }) {
               >
                 {busy ? tr("正在解锁…") : creating ? isRemoteClient() ? tr("创建云端账户") : tr("创建本地账户") : tr("解锁 Cage")}
               </button>
-              {creating && !isRemoteClient() && (
+              {!isRemoteClient() && navigation?.switchToCompanion && (
                 <button
                   type="button"
-                  className="text-button"
+                  className="quiet-button account-submit"
                   disabled={busy}
-                  onClick={async () => {
-                    setBusy(true);
-                    setError("");
-                    try {
-                      await api("/client/role", { role: "client" });
-                      sessionStorage.removeItem("cage-disconnected-generation");
-                      sessionStorage.removeItem("cage-wirelink-manual-disconnect");
-                      location.reload();
-                    } catch (e) {
-                      setError(e.message || tr("切换角色失败"));
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
+                  onClick={switchToCompanion}
                 >
+                  <Laptop size={16} />
                   {tr("这台电脑作为副机？直接连接已有主机")}
                 </button>
               )}

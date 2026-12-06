@@ -569,9 +569,23 @@ function Environment({ context, refresh, children }) {
       {tr("返回本机解锁")}
     </button>
   );
+  const switchToCompanion = !context.client_only
+    ? () =>
+        act("role-client", async () => {
+          await api("/client/role", { role: "client" });
+          sessionStorage.removeItem("cage-disconnected-generation");
+          sessionStorage.removeItem("cage-wirelink-manual-disconnect");
+          setUserDisconnected(false);
+          setAdvancedSSH(false);
+          setExpanded(false);
+          await load();
+          await refresh();
+        })
+    : undefined;
   const access = {
     expanded: showHosts,
     open: openSidebar,
+    switchToCompanion,
     disconnect: () => act("disconnect", disconnect),
     reconnectLocal: gateway ? () => act("local", () => requestTarget("local", { cancelled: true })) : undefined,
   };
@@ -692,6 +706,12 @@ function Environment({ context, refresh, children }) {
               <button disabled={Boolean(busy) || verifying} onClick={() => setImportSSH(true)}>
                 {tr("导入本机 SSH 配置")}
               </button>
+              {switchToCompanion && (
+                <button disabled={Boolean(busy) || verifying} onClick={switchToCompanion}>
+                  <Laptop size={15} />
+                  {tr("作为副机连接主机")}
+                </button>
+              )}
               {hosts.map((item) => {
                 const isSelected = selected === item.id;
                 const isConnected = context.host_id === item.id && active;
@@ -953,18 +973,10 @@ function Environment({ context, refresh, children }) {
                     {tr("连接 SSH 主机")}
                   </button>
                 )}
-                {!context.client_only && !showHosts && (
+                {switchToCompanion && !showHosts && (
                   <button
                     disabled={Boolean(busy)}
-                    onClick={() =>
-                      act("role-client", async () => {
-                        await api("/client/role", { role: "client" });
-                        setUserDisconnected(false);
-                        setAdvancedSSH(false);
-                        await load();
-                        await refresh();
-                      })
-                    }
+                    onClick={switchToCompanion}
                   >
                     <Laptop size={16} />
                     {tr("作为副机连接主机")}
