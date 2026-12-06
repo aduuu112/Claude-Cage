@@ -41,6 +41,7 @@ export function ProjectDialog({
   const remote = isRemoteClient();
   const context = getClientContext();
   const canShare = remote && nativeAvailable() && context.connection?.manifest?.capabilities?.client_project_share === true;
+  const isWireLinkDirect = remote && Boolean(context.wirelink_direct);
   const isWireLinkHost = Boolean(context.wirelink_direct) || context.connection?.manifest?.platform === "darwin";
   const [shares, setShares] = useState([]);
   const [writeAccess, setWriteAccess] = useState(isWireLinkHost);
@@ -72,9 +73,12 @@ export function ProjectDialog({
   const revoke = async (item) => {
     setSubmitting(true); setError("");
     try {
-      await api("/client/project-shares/" + item.id, undefined, "DELETE");
+      await api("/client/project-shares/" + encodeURIComponent(item.id), undefined, "DELETE");
       setShares((old) => old.filter((s) => s.id !== item.id));
-      if (path === item.guest_path) setPath(status.workspace || "");
+      setRemoved((previous) => [...previous, item.guest_path]);
+      const nextWorkspace = status.workspace && status.workspace !== item.guest_path ? status.workspace : "";
+      if (path === item.guest_path) setPath(nextWorkspace);
+      await onRemoved?.(item.guest_path, nextWorkspace);
     } catch (e) { setError(e.message); }
     finally { setSubmitting(false); }
   };
@@ -271,7 +275,19 @@ export function ProjectDialog({
                     {status.project_errors?.some((item) => (rowGroup?.folders || [project]).includes(item.path)) && <small>{tr("需要重新连接，选择后重试")}</small>}
                   </span>
                 </label>
-                {!rowShare && !removeTarget && <div className="project-picker-actions">
+                {rowShare && !removeTarget && <div className="project-picker-actions">
+                  <button
+                    type="button"
+                    className="icon-button project-picker-remove"
+                    aria-label={tr("停止共享")}
+                    title={tr("停止共享")}
+                    disabled={busy}
+                    onClick={() => revoke(rowShare)}
+                  >
+                    <Trash2 size={15} aria-hidden="true" />
+                  </button>
+                </div>}
+                {!rowShare && !isWireLinkDirect && !removeTarget && <div className="project-picker-actions">
                   {rowGroup && <button type="button" className="icon-button" aria-label={tr("编辑 {0}", label)} title={tr("编辑名称与文件夹…")} disabled={busy || !status.ready} onClick={() => edit(project)}><PencilLine size={16} aria-hidden="true" /></button>}
                   {activate && <button type="button" className="icon-button project-picker-remove" aria-label={tr("移除 {0}", label)} title={tr("从 Cage 移除此项目")} disabled={busy} onClick={() => { setPath(project); setRemoveTarget(project); setError(""); setRecovery(""); }}><Trash2 size={15} aria-hidden="true" /></button>}
                 </div>}

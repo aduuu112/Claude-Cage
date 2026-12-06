@@ -384,18 +384,37 @@ function App() {
     .filter(Boolean);
   const clientConnectionId = currentClient.connection_id || "local";
   const clientShareSupported = isRemoteClient() && Boolean(currentClient.connection?.manifest?.capabilities?.client_project_share);
+  const isWireLinkCompanion = isRemoteClient() && Boolean(currentClient.wirelink_direct);
   const [, setClientSharesRevision] = useState(0);
+  const clientSharesRef = useRef([]);
   useEffect(() => {
     setFloatingPluginViews([]);
   }, [clientConnectionId]);
+  const refreshClientShares = useCallback(async () => {
+    if (!clientShareSupported) {
+      clientSharesRef.current = [];
+      return [];
+    }
+    try {
+      const { shares } = await api("/client/project-shares");
+      const list = Array.isArray(shares) ? shares : [];
+      list.forEach(rememberClientProjectName);
+      clientSharesRef.current = list;
+      setClientSharesRevision((v) => v + 1);
+      return list;
+    } catch {
+      return clientSharesRef.current;
+    }
+  }, [clientShareSupported]);
   useEffect(() => {
     if (!clientShareSupported) return;
     let live = true;
     api("/client/project-shares")
       .then(({ shares }) => {
-        if (!live || !Array.isArray(shares) || shares.length === 0) return;
+        if (!live || !Array.isArray(shares)) return;
         shares.forEach(rememberClientProjectName);
-        setClientSharesRevision((v) => v + 1);
+        clientSharesRef.current = shares;
+        if (shares.length > 0) setClientSharesRevision((v) => v + 1);
       })
       .catch(() => {});
     return () => { live = false; };
@@ -2179,8 +2198,52 @@ function App() {
             onProjectRename={path => setRename({ id: path, title: projectName(path, groups), project: true, error: "" })}
             onProjectAppearance={(path, value) =>
               updateProjectAppearance([path], value)}
-            onProjectEdit={path => setProjectDialog({ path, mode: "edit" })}
-            onProjectRemove={path => setProjectDialog({ path, mode: "remove" })}
+            onProjectEdit={isWireLinkCompanion ? undefined : path => setProjectDialog({ path, mode: "edit" })}
+            onProjectRemove={isWireLinkCompanion ? undefined : path => setProjectDialog({ path, mode: "remove" })}
+            onProjectRevokeShare={clientShareSupported ? async (guestPath) => {
+              let shares = clientSharesRef.current;
+              let target = shares.find((item) => item.guest_path === guestPath);
+              if (!target) {
+                shares = await refreshClientShares();
+                target = shares.find((item) => item.guest_path === guestPath);
+              }
+              if (!target) {
+                notify(tr("本机项目共享已断开，请在本机重新选择文件夹"));
+                await refreshStatus.current?.();
+                return;
+              }
+              const ok = await confirm({
+                title: tr("停止共享本机项目？"),
+                body: tr("停止共享后将立即从主机卸载该目录，你的本机原文件不会被删除。"),
+                confirm: tr("停止共享"),
+              });
+              if (!ok) return;
+              try {
+                await api("/client/project-shares/" + encodeURIComponent(target.id), undefined, "DELETE");
+                clientSharesRef.current = clientSharesRef.current.filter((item) => item.id !== target.id);
+                setClientSharesRevision((v) => v + 1);
+                const currentPins = savedProjectPins[tabLayoutKey] || [];
+                if (currentPins.includes(guestPath)) {
+                  persist("cage-sidebar-project-pins",
+                    { ...savedProjectPins, [tabLayoutKey]: currentPins.filter((p) => p !== guestPath) },
+                    setSavedProjectPins);
+                }
+                const currentOrder = savedProjectOrder[tabLayoutKey] || [];
+                if (currentOrder.includes(guestPath)) {
+                  persist("cage-sidebar-project-order",
+                    { ...savedProjectOrder, [tabLayoutKey]: currentOrder.filter((p) => p !== guestPath) },
+                    setSavedProjectOrder);
+                }
+                updateProjectAppearance([guestPath], { color: "", icon: "" });
+                await refreshStatus.current?.();
+                if (selectedProject === guestPath) {
+                  setSelectedProject(status?.workspace && status.workspace !== guestPath ? status.workspace : "");
+                }
+              } catch (e) {
+                notify(e.message || tr("操作失败"));
+              }
+            } : undefined}
+            hostProjectProtected={isWireLinkCompanion}
             onSessionReorder={(path, order) => changeTabMetadata({ ...metadata,
               sessionOrder: { ...metadata.sessionOrder, [path]: order } })}
             onProjectSelect={setSelectedProject}
@@ -2748,6 +2811,7 @@ function App() {
                 setSavedProjectOrder);
             }
             updateProjectAppearance(members, { color: "", icon: "" });
+            await refreshClientShares();
             await refreshSettings();
             await refreshStatus.current?.();
             if (members.includes(selectedProject)) setSelectedProject(workspace);

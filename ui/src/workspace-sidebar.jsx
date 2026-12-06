@@ -41,6 +41,7 @@ function ProjectActionMenu({
   project,
   pinned,
   clientShare,
+  hostProjectProtected = false,
   ready,
   busy,
   onClose,
@@ -50,6 +51,7 @@ function ProjectActionMenu({
   onAppearance,
   onEdit,
   onRemove,
+  onRevokeShare,
 }) {
   const tr = useTranslation();
   const node = useRef(null);
@@ -173,7 +175,8 @@ function ProjectActionMenu({
       <button
         type="button"
         role="menuitem"
-        disabled={busy || clientShare || !onRename}
+        title={!clientShare && hostProjectProtected ? tr("主机本机项目请在主机端管理") : undefined}
+        disabled={busy || clientShare || hostProjectProtected || !onRename}
         onClick={() => act(onRename)}
       >
         <Pencil size={15} aria-hidden="true" />
@@ -191,23 +194,38 @@ function ProjectActionMenu({
       <button
         type="button"
         role="menuitem"
-        disabled={busy || !ready || clientShare || !onEdit}
+        title={!clientShare && hostProjectProtected ? tr("主机本机项目请在主机端管理") : undefined}
+        disabled={busy || !ready || clientShare || hostProjectProtected || !onEdit}
         onClick={() => act(onEdit)}
       >
         <PencilLine size={15} aria-hidden="true" />
         {tr("编辑项目")}
       </button>
       <div className="menu-separator" role="separator" />
-      <button
-        type="button"
-        role="menuitem"
-        className="menu-item-danger"
-        disabled={busy || clientShare || !onRemove}
-        onClick={() => act(onRemove)}
-      >
-        <Trash2 size={15} aria-hidden="true" />
-        {tr("移除项目")}
-      </button>
+      {clientShare ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="menu-item-danger"
+          disabled={busy || !onRevokeShare}
+          onClick={() => act(onRevokeShare)}
+        >
+          <Trash2 size={15} aria-hidden="true" />
+          {tr("停止共享")}
+        </button>
+      ) : (
+        <button
+          type="button"
+          role="menuitem"
+          className="menu-item-danger"
+          title={hostProjectProtected ? tr("主机本机项目请在主机端管理") : undefined}
+          disabled={busy || hostProjectProtected || !onRemove}
+          onClick={() => act(onRemove)}
+        >
+          <Trash2 size={15} aria-hidden="true" />
+          {tr("移除项目")}
+        </button>
+      )}
     </div>,
     document.body,
   );
@@ -251,6 +269,8 @@ export function WorkspaceSidebar({
   onProjectAppearance,
   onProjectEdit,
   onProjectRemove,
+  onProjectRevokeShare,
+  hostProjectProtected = false,
   onSelect,
   onClose,
   onRename,
@@ -729,6 +749,7 @@ export function WorkspaceSidebar({
       project={projectName(projectMenu.path, projectGroups)}
       pinned={pinnedSet.has(projectMenu.path)}
       clientShare={isClientProjectPath(projectMenu.path)}
+      hostProjectProtected={hostProjectProtected}
       ready={ready}
       busy={busy}
       onClose={() => setProjectMenu(null)}
@@ -738,6 +759,7 @@ export function WorkspaceSidebar({
       onAppearance={onProjectAppearance ? () => setAppearanceFor(projectMenu.path) : undefined}
       onEdit={onProjectEdit ? () => onProjectEdit(projectMenu.path) : undefined}
       onRemove={onProjectRemove ? () => onProjectRemove(projectMenu.path) : undefined}
+      onRevokeShare={onProjectRevokeShare ? () => onProjectRevokeShare(projectMenu.path) : undefined}
     />
   ) : null;
   return (

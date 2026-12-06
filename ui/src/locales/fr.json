@@ -3863,5 +3863,10 @@
   "重新生成": "Régénérer",
   "重新配对主机": "Réappairer l'hôte",
   "重试连接": "Réessayer la connexion",
-  "高级：通过 SSH 连接服务器": "Avancé : se connecter à un serveur via SSH"
+  "高级：通过 SSH 连接服务器": "Avancé : se connecter à un serveur via SSH",
+  "停止共享": "Arrêter le partage",
+  "停止共享本机项目？": "Arrêter le partage du projet local ?",
+  "停止共享后将立即从主机卸载该目录，你的本机原文件不会被删除。": "Ce dossier sera immédiatement démonté de l'hôte. Vos fichiers locaux d'origine ne seront pas supprimés.",
+  "主机本机项目请在主机端管理": "Gérez les projets locaux de l'hôte directement sur l'hôte",
+  "本机项目共享已断开，请在本机重新选择文件夹": "Le partage du projet local a été interrompu. Veuillez sélectionner à nouveau le dossier sur cet ordinateur"
 }
