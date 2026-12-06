@@ -6,15 +6,101 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun/netstack"
 )
+
+// tempReceiveError wraps transient UDP receive errors as temporary net.Errors so
+// wireguard-go's RoutineReceiveIncoming retries instead of permanently exiting.
+type tempReceiveError struct {
+	err error
+}
+
+func (e tempReceiveError) Error() string   { return e.err.Error() }
+func (e tempReceiveError) Unwrap() error   { return e.err }
+func (e tempReceiveError) Timeout() bool   { return false }
+func (e tempReceiveError) Temporary() bool { return true }
+
+// resilientBind wraps conn.StdNetBind on Windows to avoid WinRingBind's missing
+// SIO_UDP_CONNRESET (where a single ICMP Port Unreachable after a peer closes
+// its socket returns WSAECONNRESET and permanently kills RoutineReceiveIncoming),
+// retry rare ephemeral IPv6 port collisions, and guard ReceiveFunc against
+// non-fatal socket errors.
+type resilientBind struct {
+	conn.Bind
+	closed atomic.Bool
+}
+
+func (b *resilientBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
+	b.closed.Store(false)
+	attempts := 1
+	if port == 0 {
+		attempts = 8
+	}
+	var (
+		fns        []conn.ReceiveFunc
+		actualPort uint16
+		err        error
+	)
+	for i := 0; i < attempts; i++ {
+		fns, actualPort, err = b.Bind.Open(port)
+		if err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	wrapped := make([]conn.ReceiveFunc, len(fns))
+	for i, fn := range fns {
+		orig := fn
+		wrapped[i] = func(bufs [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
+			n, rerr := orig(bufs, sizes, eps)
+			if rerr == nil {
+				return n, nil
+			}
+			if b.closed.Load() || errors.Is(rerr, net.ErrClosed) {
+				return 0, net.ErrClosed
+			}
+			return 0, tempReceiveError{err: rerr}
+		}
+	}
+	return wrapped, actualPort, nil
+}
+
+func (b *resilientBind) Close() error {
+	b.closed.Store(true)
+	return b.Bind.Close()
+}
+
+// newWireGuardBind constructs a standard-library UDP bind across all platforms.
+// On macOS and Linux it returns *conn.StdNetBind directly (preserving Linux
+// sticky sockets and UDP offload). On Windows it wraps *conn.StdNetBind so Go's
+// net.UDPConn disables SIO_UDP_CONNRESET/SIO_UDP_NETRESET instead of using
+// WinRingBind RIO sockets.
+func newWireGuardBind() conn.Bind {
+	base := conn.NewStdNetBind()
+	if runtime.GOOS == "windows" {
+		return &resilientBind{Bind: base}
+	}
+	return base
+}
+
+// EphemeralHostTransportFactory returns a real userspace WireGuard HostTransport
+// bound to an OS-assigned ephemeral UDP port (0), isolating concurrent tests
+// from the default port 51829 and from any running Cage host instance.
+func EphemeralHostTransportFactory(cfg HostConfig) (HostTransport, error) {
+	cfg.ListenPort = 0
+	return defaultHostTransportFactory(cfg)
+}
 
 const (
 	// PairingClientTunnelIP is the reserved ephemeral client IP used ONLY during
@@ -56,7 +142,7 @@ func defaultHostTransportFactory(cfg HostConfig) (HostTransport, error) {
 		return nil, fmt.Errorf("create userspace WireGuard netstack: %w", err)
 	}
 
-	bind := conn.NewDefaultBind()
+	bind := newWireGuardBind()
 	dev := device.NewDevice(tunDev, bind, device.NewLogger(device.LogLevelSilent, ""))
 
 	startPort := cfg.ListenPort
@@ -65,12 +151,16 @@ func defaultHostTransportFactory(cfg HostConfig) (HostTransport, error) {
 	}
 	var chosenPort int
 	var lastErr error
-	// Try configured port, then fallback across +10 ports, or ephemeral port if 0 requested.
+	// Try configured port, then fallback across +10 ports (skipping DiscoveryPort),
+	// or ephemeral port if 0 requested.
 	candidates := make([]int, 0, 12)
 	if cfg.ListenPort == 0 {
 		candidates = append(candidates, 0)
 	} else {
-		for p := startPort; p <= startPort+10 && p <= 65535; p++ {
+		for p := startPort; len(candidates) < 11 && p <= 65535; p++ {
+			if p == DiscoveryPort && startPort != DiscoveryPort {
+				continue
+			}
 			candidates = append(candidates, p)
 		}
 	}
@@ -197,6 +287,10 @@ func (t *wgHostTransport) ClearPairingPeer(expectedPub string) error {
 // syncPeersDeltaLocked updates only added/changed/removed peers so unrelated
 // active WireGuard sessions (including an in-flight pairing response) are never interrupted.
 func (t *wgHostTransport) syncPeersDeltaLocked(oldPeers, newPeers []PeerRecord) error {
+	oldSet := make(map[string]PeerRecord, len(oldPeers))
+	for _, old := range oldPeers {
+		oldSet[old.WGPublicKey] = old
+	}
 	newSet := make(map[string]PeerRecord, len(newPeers))
 	for _, p := range newPeers {
 		newSet[p.WGPublicKey] = p
@@ -210,6 +304,9 @@ func (t *wgHostTransport) syncPeersDeltaLocked(oldPeers, newPeers []PeerRecord) 
 		}
 	}
 	for _, p := range newPeers {
+		if prev, ok := oldSet[p.WGPublicKey]; ok && prev.WGPSK == p.WGPSK && prev.WGIP == p.WGIP {
+			continue
+		}
 		pubHex, err := WGKeyToHex(p.WGPublicKey)
 		if err != nil {
 			return err
@@ -246,6 +343,49 @@ type wgClientTransport struct {
 	once sync.Once
 }
 
+const minClientHandshakeSpacing = 35 * time.Millisecond
+
+var (
+	clientDialPaceMu sync.Mutex
+	clientDialLast   = make(map[string]time.Time)
+)
+
+// paceClientHandshake prevents rapid back-to-back client WireGuard tunnels
+// using the same static keypair (e.g. endpoint failover or quick reconnect)
+// from hitting wireguard-go's 16.7ms TAI64N timestamp whitener / 20ms
+// HandshakeInitationRate flood drop, which would otherwise stall for 5s.
+func paceClientHandshake(ctx context.Context, hostPubHex string) error {
+	clientDialPaceMu.Lock()
+	now := time.Now()
+	if len(clientDialLast) > 32 {
+		for k, ts := range clientDialLast {
+			if now.Sub(ts) > 5*time.Second {
+				delete(clientDialLast, k)
+			}
+		}
+	}
+	var wait time.Duration
+	if prev, ok := clientDialLast[hostPubHex]; ok {
+		if elapsed := now.Sub(prev); elapsed < minClientHandshakeSpacing {
+			wait = minClientHandshakeSpacing - elapsed
+		}
+	}
+	target := now.Add(wait)
+	clientDialLast[hostPubHex] = target
+	clientDialPaceMu.Unlock()
+	if wait <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return ctx.Err()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func defaultClientTransportFactory(ctx context.Context, cfg ClientTransportConfig) (ClientTransport, error) {
 	if len(cfg.Endpoints) == 0 {
 		return nil, errors.New("no WireGuard endpoints supplied")
@@ -271,6 +411,10 @@ func defaultClientTransportFactory(ctx context.Context, cfg ClientTransportConfi
 		hostIP = HostTunnelIP
 	}
 
+	if err := paceClientHandshake(ctx, hostPubHex); err != nil {
+		return nil, err
+	}
+
 	// Resolve first valid UDP endpoint (preferring direct IPv4 endpoints).
 	var resolvedEndpoint string
 	for _, ep := range cfg.Endpoints {
@@ -288,7 +432,7 @@ func defaultClientTransportFactory(ctx context.Context, cfg ClientTransportConfi
 	if err != nil {
 		return nil, fmt.Errorf("create client WireGuard netstack: %w", err)
 	}
-	dev := device.NewDevice(tunDev, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
+	dev := device.NewDevice(tunDev, newWireGuardBind(), device.NewLogger(device.LogLevelSilent, ""))
 
 	// Strict /32 AllowedIP: NEVER 0.0.0.0/0, NEVER touches OS routing table.
 	uapi := fmt.Sprintf(

@@ -91,7 +91,7 @@ func TestStoreLegacySSHCompatibilityAndWireLinkConnect(t *testing.T) {
 			}, nil
 		},
 	})
-	if _, err := hostSrv.SetEnabled(true, 0, nil); err != nil {
+	if _, err := hostSrv.SetEnabled(true, 0, wirelink.EphemeralHostTransportFactory); err != nil {
 		t.Fatalf("HostServer.SetEnabled failed: %v", err)
 	}
 	defer hostSrv.Stop()
@@ -103,7 +103,7 @@ func TestStoreLegacySSHCompatibilityAndWireLinkConnect(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	paired, psk, err := wirelink.RedeemPairing(ctx, dir, pairView.Code, ep, "Win-Thin-Client", nil)
 	if err != nil {

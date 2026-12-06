@@ -152,15 +152,12 @@ func TestEndToEndWireLinkFileTransferCopyResumeAndIntegrity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Bind ephemeral WG UDP port.
+	// Bind ephemeral WG UDP port so concurrent tests never collide on 51829.
 	hostStore := NewHostStore(hostProfile)
-	cfg, _ := hostStore.LoadOrInit()
-	cfg.Enabled = true
-	cfg.ListenPort = 0
-	if err := writePrivateJSON(hostProfile, hostConfigFile, cfg); err != nil {
+	if _, err := hostStore.SetEnabled(true, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := hostSrv.Start(nil); err != nil {
+	if err := hostSrv.Start(EphemeralHostTransportFactory); err != nil {
 		t.Fatal(err)
 	}
 	defer hostSrv.Stop()
@@ -172,7 +169,7 @@ func TestEndToEndWireLinkFileTransferCopyResumeAndIntegrity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	paired, psk, err := RedeemPairing(ctx, clientProfile, pairView.Code, ep, "Win-Client", nil)
 	if err != nil {

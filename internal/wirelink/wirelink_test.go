@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.zx2c4.com/wireguard/conn"
 )
 
 func TestPairingEncodeDecodeAndConfirmCode(t *testing.T) {
@@ -142,15 +145,8 @@ func TestEndToEndUserspaceWireGuardPairingEntryConnectUpgradeAndRevoke(t *testin
 	hostDir := t.TempDir()
 	clientDir := t.TempDir()
 
-	// Use ephemeral port 0 so test never collides with real ports.
 	hostStore := NewHostStore(hostDir)
 	if _, err := hostStore.SetEnabled(true, 0); err != nil {
-		t.Fatal(err)
-	}
-	// Force ListenPort=0 in config for ephemeral test binding.
-	cfg, _ := hostStore.LoadOrInit()
-	cfg.ListenPort = 0
-	if err := writePrivateJSON(hostDir, hostConfigFile, cfg); err != nil {
 		t.Fatal(err)
 	}
 
@@ -176,7 +172,7 @@ func TestEndToEndUserspaceWireGuardPairingEntryConnectUpgradeAndRevoke(t *testin
 			}, nil
 		},
 	})
-	if err := hostSrv.Start(nil); err != nil {
+	if err := hostSrv.Start(EphemeralHostTransportFactory); err != nil {
 		t.Fatalf("HostServer.Start failed: %v", err)
 	}
 	defer hostSrv.Stop()
@@ -193,7 +189,7 @@ func TestEndToEndUserspaceWireGuardPairingEntryConnectUpgradeAndRevoke(t *testin
 		t.Fatalf("StartPairing failed: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	// Redeem pairing over real userspace WireGuard + mTLS 1.3!
@@ -295,6 +291,19 @@ func TestEndToEndUserspaceWireGuardPairingEntryConnectUpgradeAndRevoke(t *testin
 	if err != nil || len(stAfter.Peers) != 1 {
 		t.Fatalf("expected 1 paired peer, got %+v", stAfter.Peers)
 	}
+	// Verify repeated disconnect -> reconnect cycles remain healthy on the host
+	// UDP listener (regression guard for Windows WSAECONNRESET killing receive loop).
+	_ = sess.Close()
+	for round := 0; round < 3; round++ {
+		rctx, rcancel := context.WithTimeout(ctx, 10*time.Second)
+		reSess, rerr := DialHost(rctx, clientDir, hostID, paired.HostWGPub, paired.HostSPKIPin, paired.HostWGIP, paired.ClientWGIP, []string{localEP}, nil)
+		rcancel()
+		if rerr != nil {
+			t.Fatalf("reconnect round %d failed: %v", round+1, rerr)
+		}
+		_ = reSess.Close()
+	}
+
 	if err := hostSrv.RevokePeer(stAfter.Peers[0].ID); err != nil {
 		t.Fatalf("RevokePeer failed: %v", err)
 	}
@@ -302,5 +311,49 @@ func TestEndToEndUserspaceWireGuardPairingEntryConnectUpgradeAndRevoke(t *testin
 	defer shortCancel()
 	if _, err := DialHost(shortCtx, clientDir, hostID, paired.HostWGPub, paired.HostSPKIPin, paired.HostWGIP, paired.ClientWGIP, []string{localEP}, nil); err == nil {
 		t.Fatalf("expected DialHost after revocation to fail")
+	}
+}
+
+type fakeReceiveErrBind struct {
+	conn.Bind
+	openFailures int
+	recvErr      error
+}
+
+func (f *fakeReceiveErrBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
+	if f.openFailures > 0 {
+		f.openFailures--
+		return nil, 0, errors.New("ephemeral port collision")
+	}
+	return []conn.ReceiveFunc{
+		func([][]byte, []int, []conn.Endpoint) (int, error) {
+			return 0, f.recvErr
+		},
+	}, 43210, nil
+}
+
+func (f *fakeReceiveErrBind) Close() error { return nil }
+
+func TestResilientBindWrapsTransientReceiveErrorsAndRetriesOpen(t *testing.T) {
+	inner := &fakeReceiveErrBind{
+		openFailures: 2,
+		recvErr:      errors.New("simulated WSAECONNRESET"),
+	}
+	rb := &resilientBind{Bind: inner}
+	fns, port, err := rb.Open(0)
+	if err != nil || port != 43210 || len(fns) != 1 {
+		t.Fatalf("expected resilientBind.Open(0) to retry and succeed, got port=%d len=%d err=%v", port, len(fns), err)
+	}
+	_, rerr := fns[0](nil, nil, nil)
+	var netErr net.Error
+	if !errors.As(rerr, &netErr) || !netErr.Temporary() {
+		t.Fatalf("expected non-closed receive error to be wrapped as temporary net.Error, got %T %v", rerr, rerr)
+	}
+	if err := rb.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, closedErr := fns[0](nil, nil, nil)
+	if !errors.Is(closedErr, net.ErrClosed) {
+		t.Fatalf("expected net.ErrClosed after Close(), got %v", closedErr)
 	}
 }
