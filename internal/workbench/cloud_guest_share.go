@@ -5,12 +5,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"runtime"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"al.essio.dev/pkg/shellescape"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
@@ -19,7 +21,11 @@ import (
 
 // This namespace exists only in the Linux guest. Never resolve its paths on
 // the server host or persist them as grants across connections.
-const clientMountRoot = "/run/client-projects"
+const (
+	clientMountRoot   = "/run/client-projects"
+	shareNameHeader   = "X-Cage-Share-Name"
+	maxShareNameRunes = 100
+)
 
 var clientMountID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var errClientMountGone = errors.New("本机项目共享已断开，请在本机重新选择文件夹")
@@ -28,7 +34,43 @@ type guestClientMount struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	done   chan struct{}
-	ready  bool // protected by Server.mu
+	name   string // sanitized leaf folder label, in-memory only
+	ready  bool   // protected by Server.mu
+}
+
+// sanitizeClientShareName extracts a safe display-only leaf folder name without
+// exposing any parent path, drive letter, path separator, or control character.
+func sanitizeClientShareName(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "." || raw == ".." || strings.ContainsAny(raw, `/\`) {
+		return ""
+	}
+	var b strings.Builder
+	count := 0
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		if count >= maxShareNameRunes {
+			break
+		}
+		b.WriteRune(r)
+		count++
+	}
+	out := strings.TrimSpace(b.String())
+	if out == "" || out == "." || out == ".." || clientMountID.MatchString(out) || !utf8.ValidString(out) {
+		return ""
+	}
+	return out
+}
+
+func (s *Server) clientMountName(path string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if mount := s.clientMounts[path]; mount != nil && mount.live() {
+		return mount.name
+	}
+	return ""
 }
 
 // Caller holds Server.mu. Cancellation closes admission before unmount cleanup.
@@ -148,7 +190,13 @@ func (s *Server) guestClientShare(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	mount := &guestClientMount{ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	var shareName string
+	if rawHeader := strings.TrimSpace(r.Header.Get(shareNameHeader)); rawHeader != "" {
+		if decoded, uerr := url.PathUnescape(rawHeader); uerr == nil {
+			shareName = sanitizeClientShareName(decoded)
+		}
+	}
+	mount := &guestClientMount{ctx: ctx, cancel: cancel, done: make(chan struct{}), name: shareName}
 	s.mu.Lock()
 	available := s.ready && !s.closing && len(s.clientMounts) < 16 && s.clientMounts[path] == nil && !s.busy()
 	if available {

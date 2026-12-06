@@ -146,7 +146,7 @@ func TestEndToEndWireLinkFileTransferCopyResumeAndIntegrity(t *testing.T) {
 	// Configure host with explicit authorized directory.
 	hostSrv := NewHostServer(hostProfile, HostCallbacks{
 		InstanceID: func() string { return instID },
-		HostName:   func() string { return "Mac-Mother" },
+		HostName:   func() string { return "Mac-Host" },
 	})
 	hostRoot, err := hostSrv.FileRoots().Add(hostDataDir, "MacStorage", true)
 	if err != nil {

@@ -141,8 +141,13 @@ export function projectGroups(status) {
 
 export function projectName(path, groups = [], fallback = "新项目") {
   if (clientMount.test(path)) {
-    try { return sessionStorage.getItem(path) || "本机共享项目"; }
-    catch { return "本机共享项目"; }
+    try {
+      const remembered = sessionStorage.getItem(path);
+      if (remembered) return remembered;
+    } catch { /* The mount is usable without browser storage. */ }
+    const group = groups.find(item => item.workspace === path || item.folders.includes(path));
+    if (group?.name && !/^[0-9a-f]{32}$/.test(group.name)) return group.name;
+    return "本机共享项目";
   }
   const group = groups.find(item => item.workspace === path || item.folders.includes(path));
   if (group?.name) return group.name;

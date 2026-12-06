@@ -64,7 +64,7 @@ func TestStoreLegacySSHCompatibilityAndWireLinkConnect(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 		case "/api/status":
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"ready": true, "mode": "darwin-mother"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"ready": true, "mode": "darwin-host"})
 		default:
 			http.NotFound(w, r)
 		}
@@ -76,7 +76,7 @@ func TestStoreLegacySSHCompatibilityAndWireLinkConnect(t *testing.T) {
 	hostDir := t.TempDir()
 	hostSrv := wirelink.NewHostServer(hostDir, wirelink.HostCallbacks{
 		InstanceID:   func() string { return instID },
-		HostName:     func() string { return "Mac-Mother" },
+		HostName:     func() string { return "Mac-Host" },
 		LoopbackPort: func() (int, error) { return backendPort, nil },
 		Entry: func() (wirelink.EntryPayload, error) {
 			return wirelink.EntryPayload{
@@ -105,7 +105,7 @@ func TestStoreLegacySSHCompatibilityAndWireLinkConnect(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	paired, psk, err := wirelink.RedeemPairing(ctx, dir, pairView.Code, ep, "Win-Thin-Client", nil)
+	paired, psk, err := wirelink.RedeemPairing(ctx, dir, pairView.Code, ep, "Win-Companion", nil)
 	if err != nil {
 		t.Fatalf("RedeemPairing failed: %v", err)
 	}

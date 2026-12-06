@@ -7,6 +7,7 @@ import {
   orderedProjects,
   persistProjectAppearance,
   projectAppearance,
+  projectName,
   projectSaveOpens,
   readProjectAppearances,
   setProjectAppearance,
@@ -145,4 +146,17 @@ test("projectSaveOpens skips activation only for a direct sidebar edit", () => {
   assert.equal(projectSaveOpens("browse", "/p/b"), true);
   assert.equal(projectSaveOpens("browse", ""), true);
   assert.equal(projectSaveOpens("edit", ""), true);
+});
+
+test("projectName resolves companion share display name from host project_groups when sessionStorage lacks it", () => {
+  const mount = "/run/client-projects/0123456789abcdef0123456789abcdef";
+  assert.equal(
+    projectName(mount, [{ workspace: mount, name: "demo-app", folders: [mount] }]),
+    "demo-app",
+  );
+  assert.equal(
+    projectName(mount, [{ workspace: mount, name: "0123456789abcdef0123456789abcdef", folders: [mount] }]),
+    "本机共享项目",
+  );
+  assert.equal(projectName(mount, []), "本机共享项目");
 });

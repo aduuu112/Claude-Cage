@@ -301,6 +301,9 @@ func (s *Server) createClientProjectShare(request context.Context, session *remo
 		}
 		req.Header.Set("Connection", "Upgrade")
 		req.Header.Set("Upgrade", "cage-sftp-v1")
+		if shareName := sanitizeClientShareName(filepath.Base(root)); shareName != "" {
+			req.Header.Set(shareNameHeader, url.PathEscape(shareName))
+		}
 		res, err := session.Transport.RoundTrip(req)
 		if err != nil {
 			return

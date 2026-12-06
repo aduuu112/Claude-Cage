@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -143,5 +144,34 @@ func TestRestoreWireLinkHostSkipsClientRole(t *testing.T) {
 	s.restoreWireLinkHost()
 	if s.wirelinkHost != nil {
 		t.Fatalf("expected restoreWireLinkHost to skip starting listener when device role is client")
+	}
+}
+
+func TestClientShareNameSanitizationAndProjectGroups(t *testing.T) {
+	if got := sanitizeClientShareName("  demo-项目 \n"); got != "demo-项目" {
+		t.Fatalf("expected sanitized leaf name, got %q", got)
+	}
+	for _, bad := range []string{"", ".", "..", `C:\work\app`, "/etc/passwd", "a/b", "0123456789abcdef0123456789abcdef"} {
+		if got := sanitizeClientShareName(bad); got != "" {
+			t.Fatalf("expected sanitizeClientShareName(%q) to be empty, got %q", bad, got)
+		}
+	}
+
+	dir := t.TempDir()
+	mountPath := clientMountRoot + "/0123456789abcdef0123456789abcdef"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &Server{
+		profile: dir,
+		clientMounts: map[string]*guestClientMount{
+			mountPath: {ctx: ctx, cancel: cancel, name: "demo-项目", ready: true},
+		},
+	}
+	groups, err := s.projectGroups()
+	if err != nil {
+		t.Fatalf("projectGroups failed: %v", err)
+	}
+	if len(groups) != 1 || groups[0].Workspace != mountPath || groups[0].Name != "demo-项目" {
+		t.Fatalf("unexpected project groups for live client share: %+v", groups)
 	}
 }

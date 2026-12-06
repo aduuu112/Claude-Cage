@@ -60,7 +60,13 @@ func (s *Server) projectGroups() ([]projectGroup, error) {
 	}
 	for _, path := range paths {
 		if !covered[path] {
-			groups = append(groups, projectGroup{Workspace: path, Name: filepath.Base(path), Folders: []string{path}})
+			name := filepath.Base(path)
+			if isClientMountPath(path) {
+				if label := s.clientMountName(path); label != "" {
+					name = label
+				}
+			}
+			groups = append(groups, projectGroup{Workspace: path, Name: name, Folders: []string{path}})
 		}
 	}
 	return groups, nil

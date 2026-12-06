@@ -103,7 +103,7 @@ func (s *TunnelSession) HTTPClient() *http.Client {
 	return s.httpClient
 }
 
-// DialLoopbackContext opens a fresh mTLS 1.3 + HTTP CONNECT tunnel to the mother
+// DialLoopbackContext opens a fresh mTLS 1.3 + HTTP CONNECT tunnel to the
 // host's loopback cage serve port. Suitable as http.Transport.DialContext.
 func (s *TunnelSession) DialLoopbackContext(ctx context.Context, port int) (net.Conn, error) {
 	raw, err := s.transport.DialContext(ctx, "tcp", s.hostAddr)
