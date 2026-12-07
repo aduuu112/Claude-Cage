@@ -28,7 +28,7 @@ import {
 } from "lucide-react";
 import logo from "./logo.png";
 import claudeLogo from "./claude-logo.svg";
-import { dropAfter, isClientProjectPath, moveItem, orderedProjects as sortProjects, projectAppearance, projectName } from "./workspace-state.mjs";
+import { dropAfter, isClientProjectPath, moveItem, orderedProjects as sortProjects, projectAppearance, projectDeviceSections, projectName } from "./workspace-state.mjs";
 import { ProjectAppearanceDialog, ProjectIcon } from "./project-appearance";
 import { WorkspaceTabs } from "./workspace-tabs";
 import { SESSION_PREVIEW_LIMIT, previewSessionRows, projectSessionRows, sessionKey, unassignedTerminalTabs } from "./session-order.mjs";
@@ -271,6 +271,7 @@ export function WorkspaceSidebar({
   onProjectRemove,
   onProjectRevokeShare,
   hostProjectProtected = false,
+  hostDevice = "",
   onSelect,
   onClose,
   onRename,
@@ -520,7 +521,20 @@ export function WorkspaceSidebar({
             </button>
           </div>
         )}
-        {orderedProjects.map((path, index) => {
+        {projectDeviceSections(orderedProjects, projectGroups, hostDevice).map((section) => (
+          <React.Fragment key={section.key}>
+            {section.kind !== "flat" && (
+              <div className="sidebar-device-heading" title={section.device || undefined}>
+                {section.kind === "host" ? <Server size={12} aria-hidden="true" /> : <Monitor size={12} aria-hidden="true" />}
+                <span>
+                  {section.kind === "host"
+                    ? (section.device ? `${tr("主机")} · ${section.device}` : tr("主机"))
+                    : (section.device ? `${tr("副机")} · ${section.device}` : tr("副机"))}
+                </span>
+              </div>
+            )}
+            {section.projects.map((path) => {
+          const index = orderedProjects.indexOf(path);
           const group = projectGroups.find(group => group.workspace === path);
           const folders = group?.folders || [path];
           const project = projectName(path, projectGroups);
@@ -707,7 +721,9 @@ export function WorkspaceSidebar({
               </div>
             </section>
           );
-        })}
+            })}
+          </React.Fragment>
+        ))}
         {!!otherTerminals.length && (
           <section className="sidebar-project sidebar-other-terminals" aria-label={tr("其他终端")}>
             <div className="sidebar-section-heading"><span>{tr("其他终端")}</span></div>

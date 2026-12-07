@@ -1933,6 +1933,26 @@ svg {
   align-items: center;
   gap: 2px;
 }
+.sidebar-device-heading {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px 3px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--muted);
+  opacity: 0.85;
+  overflow: hidden;
+}
+.sidebar-device-heading span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-device-heading svg {
+  flex: none;
+  opacity: 0.75;
+}
 .project-heading {
   display: flex;
   align-items: center;

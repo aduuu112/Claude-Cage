@@ -2,11 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   isClientProjectPath,
+  isDisconnectedClientWorkspace,
   mergeBrowserTabs,
   mergeTabs,
   orderedProjects,
   persistProjectAppearance,
   projectAppearance,
+  projectDeviceSections,
   projectName,
   projectSaveOpens,
   readProjectAppearances,
@@ -159,4 +161,50 @@ test("projectName resolves companion share display name from host project_groups
     "本机共享项目",
   );
   assert.equal(projectName(mount, []), "本机共享项目");
+});
+
+test("isDisconnectedClientWorkspace detects stale companion mounts without affecting live shares or local errors", () => {
+  const mount = "/run/client-projects/0123456789abcdef0123456789abcdef";
+  const disconnectedStatus = {
+    workspace: mount,
+    projects: ["/Users/demo/Alex"],
+    project_error: "当前本机项目已断开，请重新共享或选择其他项目。",
+    project_errors: [],
+  };
+  assert.equal(isDisconnectedClientWorkspace(disconnectedStatus, mount), true);
+  assert.equal(isDisconnectedClientWorkspace(disconnectedStatus, "/Users/demo/Alex"), false);
+  assert.equal(
+    isDisconnectedClientWorkspace({ ...disconnectedStatus, projects: ["/Users/demo/Alex", mount] }, mount),
+    false,
+  );
+  assert.equal(
+    isDisconnectedClientWorkspace({ ...disconnectedStatus, project_error: "" }, mount),
+    false,
+  );
+  assert.equal(
+    isDisconnectedClientWorkspace({ ...disconnectedStatus, project_errors: [{ path: "/Users/demo/Alex" }] }, mount),
+    false,
+  );
+});
+
+test("projectDeviceSections stays flat for host-only projects and groups by device name when companion shares exist", () => {
+  const flat = projectDeviceSections(["/p/a", "/p/b"], [], "MacBook-Pro");
+  assert.deepEqual(flat, [{ key: "flat", kind: "flat", device: "", projects: ["/p/a", "/p/b"] }]);
+
+  const winMount = "/run/client-projects/0123456789abcdef0123456789abcdef";
+  const linuxMount = "/run/client-projects/fedcba9876543210fedcba9876543210";
+  const grouped = projectDeviceSections(
+    ["/p/a", winMount, "/p/b", linuxMount],
+    [
+      { workspace: "/p/a", name: "a", folders: ["/p/a"] },
+      { workspace: winMount, name: "win-app", folders: [winMount], device: "DESKTOP-WIN11" },
+      { workspace: linuxMount, name: "lab-app", folders: [linuxMount], device: "Linux-Lab" },
+    ],
+    "MacBook-Pro",
+  );
+  assert.deepEqual(grouped, [
+    { key: "host", kind: "host", device: "MacBook-Pro", projects: ["/p/a", "/p/b"] },
+    { key: "client:DESKTOP-WIN11", kind: "client", device: "DESKTOP-WIN11", projects: [winMount] },
+    { key: "client:Linux-Lab", kind: "client", device: "Linux-Lab", projects: [linuxMount] },
+  ]);
 });

@@ -3,6 +3,10 @@ package workbench
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -248,7 +252,7 @@ func (s *Server) createClientProjectShare(request context.Context, session *remo
 		return empty, errors.New("所选目录已变化，请重新选择")
 	}
 	ctx, cancel := context.WithCancel(session.Context)
-	id := randomToken()[:32]
+	id := s.clientShareMountID(session.Manifest.InstanceID, root)
 	view := ClientProjectShare{ID: id, Path: root, GuestPath: clientMountRoot + "/" + id, Readonly: readonly}
 	entry := &clientProjectGrant{ClientProjectShare: view, session: session, cancel: cancel, done: make(chan struct{})}
 	g := s.remote
@@ -303,6 +307,9 @@ func (s *Server) createClientProjectShare(request context.Context, session *remo
 		req.Header.Set("Upgrade", "cage-sftp-v1")
 		if shareName := sanitizeClientShareName(filepath.Base(root)); shareName != "" {
 			req.Header.Set(shareNameHeader, url.PathEscape(shareName))
+		}
+		if deviceName := localDeviceDisplayName(); deviceName != "" {
+			req.Header.Set(shareDeviceHeader, url.PathEscape(deviceName))
 		}
 		res, err := session.Transport.RoundTrip(req)
 		if err != nil {
@@ -375,4 +382,60 @@ func (s *Server) createClientProjectShare(request context.Context, session *remo
 		case <-time.After(180 * time.Millisecond):
 		}
 	}
+}
+
+func localDeviceDisplayName() string {
+	host, err := os.Hostname()
+	if err != nil {
+		return ""
+	}
+	host = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(host), ".local"))
+	return sanitizeClientShareName(host)
+}
+
+func (s *Server) clientShareSalt() ([]byte, error) {
+	if s == nil || s.profile == "" {
+		return nil, errors.New("missing profile")
+	}
+	profile := s.profile
+	if s.desktopEntry {
+		profile = filepath.Dir(profile)
+	}
+	saltPath := filepath.Join(profile, "client-share-salt")
+	if raw, err := os.ReadFile(saltPath); err == nil {
+		if decoded, derr := hex.DecodeString(strings.TrimSpace(string(raw))); derr == nil && len(decoded) >= 16 {
+			return decoded, nil
+		}
+	}
+	var salt [32]byte
+	if _, err := rand.Read(salt[:]); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(profile, 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(saltPath, []byte(hex.EncodeToString(salt[:])+"\n"), 0o600); err != nil {
+		return nil, err
+	}
+	return salt[:], nil
+}
+
+// clientShareMountID derives a stable, privacy-preserving 32-hex guest mount ID
+// for (host instance, local directory) using a private per-machine salt so that
+// re-sharing the same folder after a reboot preserves Claude Code's --resume history.
+func (s *Server) clientShareMountID(instanceID, root string) string {
+	salt, err := s.clientShareSalt()
+	if err != nil {
+		return randomToken()[:32]
+	}
+	norm := filepath.Clean(root)
+	if runtime.GOOS == "windows" {
+		norm = strings.ToLower(norm)
+	}
+	mac := hmac.New(sha256.New, salt)
+	mac.Write([]byte("cage-client-share-v1\x00"))
+	mac.Write([]byte(instanceID))
+	mac.Write([]byte{0})
+	mac.Write([]byte(norm))
+	return hex.EncodeToString(mac.Sum(nil))[:32]
 }

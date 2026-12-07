@@ -43,6 +43,45 @@ export function isClientProjectPath(path) {
   return clientMount.test(path || "");
 }
 
+export function isDisconnectedClientWorkspace(status, workspace) {
+  if (!isClientProjectPath(workspace)) return false;
+  if (!status?.project_error || status?.project_errors?.length) return false;
+  return !(status.projects || []).includes(workspace);
+}
+
+// Group sidebar projects by host vs companion device only when at least one
+// companion-shared mount is present, keeping single-machine view flat.
+export function projectDeviceSections(projects = [], groups = [], hostDevice = "") {
+  const list = Array.isArray(projects) ? projects : [];
+  if (!list.some((path) => isClientProjectPath(path))) {
+    return [{ key: "flat", kind: "flat", device: "", projects: list }];
+  }
+  const byWorkspace = new Map((groups || []).map((g) => [g.workspace, g]));
+  const hostProjects = [];
+  const clientOrder = [];
+  const clientBuckets = new Map();
+  for (const path of list) {
+    if (!isClientProjectPath(path)) {
+      hostProjects.push(path);
+      continue;
+    }
+    const device = byWorkspace.get(path)?.device || "";
+    if (!clientBuckets.has(device)) {
+      clientBuckets.set(device, []);
+      clientOrder.push(device);
+    }
+    clientBuckets.get(device).push(path);
+  }
+  const sections = [];
+  if (hostProjects.length) {
+    sections.push({ key: "host", kind: "host", device: hostDevice || "", projects: hostProjects });
+  }
+  for (const device of clientOrder) {
+    sections.push({ key: `client:${device}`, kind: "client", device, projects: clientBuckets.get(device) });
+  }
+  return sections;
+}
+
 export function orderedProjects(projects = [], projectOrder = [], pinnedProjects = []) {
   const pinned = new Set(pinnedProjects || []);
   const ranks = new Map((projectOrder || []).map((path, index) => [path, index]));

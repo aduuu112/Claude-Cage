@@ -3868,5 +3868,6 @@
   "停止共享本机项目？": "Ma joojisaa wadaagista mashruuca maxalliga ah?",
   "停止共享后将立即从主机卸载该目录，你的本机原文件不会被删除。": "Galkaan isla markiiba waa laga furi doonaa martigeliyaha, faylashaada asalka ah ee maxalliga ahna lama tirtiri doono.",
   "主机本机项目请在主机端管理": "Fadlan ku maamul mashaariicda martigeliyaha kombiyuutarka martigeliyaha",
-  "本机项目共享已断开，请在本机重新选择文件夹": "Wadaagista mashruuca maxalliga ah waa go'day, fadlan galka mar kale ka dooro kombiyuutarkan"
+  "本机项目共享已断开，请在本机重新选择文件夹": "Wadaagista mashruuca maxalliga ah waa go'day, fadlan galka mar kale ka dooro kombiyuutarkan",
+  "副机": "Macmiil"
 }

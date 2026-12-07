@@ -901,6 +901,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"account_desktops_supported": s.accountDesktopsSupported(),
 		"desktop_catalog_revision":   s.desktopCatalogRevision.Load(),
 		"projects":                   projects, "project_groups": groups, "ready": s.ready, "vm_running": running,
+		"host_device":                localDeviceDisplayName(),
 		"workspace": s.workspaceLocked(), "environment_directory": s.environmentDir(),
 		"environment_identity_directory": cage.EnvironmentIdentityDir(s.profile),
 		"local_vm_storage":               s.localVMStorage(), "project_error": projectError, "project_errors": s.projectErrors,

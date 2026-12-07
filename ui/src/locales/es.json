@@ -3868,5 +3868,6 @@
   "停止共享本机项目？": "¿Dejar de compartir el proyecto local?",
   "停止共享后将立即从主机卸载该目录，你的本机原文件不会被删除。": "Esta carpeta se desmontará inmediatamente del equipo anfitrión. Tus archivos locales originales no se eliminarán.",
   "主机本机项目请在主机端管理": "Administra los proyectos del equipo anfitrión directamente desde el anfitrión",
-  "本机项目共享已断开，请在本机重新选择文件夹": "Se desconectó la carpeta local compartida. Vuelve a seleccionarla en este equipo"
+  "本机项目共享已断开，请在本机重新选择文件夹": "Se desconectó la carpeta local compartida. Vuelve a seleccionarla en este equipo",
+  "副机": "Cliente"
 }

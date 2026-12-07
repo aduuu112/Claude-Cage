@@ -24,6 +24,7 @@ import (
 const (
 	clientMountRoot   = "/run/client-projects"
 	shareNameHeader   = "X-Cage-Share-Name"
+	shareDeviceHeader = "X-Cage-Share-Device"
 	maxShareNameRunes = 100
 )
 
@@ -35,6 +36,7 @@ type guestClientMount struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	name   string // sanitized leaf folder label, in-memory only
+	device string // sanitized companion device hostname, in-memory only
 	ready  bool   // protected by Server.mu
 }
 
@@ -64,13 +66,13 @@ func sanitizeClientShareName(raw string) string {
 	return out
 }
 
-func (s *Server) clientMountName(path string) string {
+func (s *Server) clientMountMeta(path string) (name, device string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if mount := s.clientMounts[path]; mount != nil && mount.live() {
-		return mount.name
+		return mount.name, mount.device
 	}
-	return ""
+	return "", ""
 }
 
 // Caller holds Server.mu. Cancellation closes admission before unmount cleanup.
@@ -190,13 +192,18 @@ func (s *Server) guestClientShare(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	var shareName string
+	var shareName, shareDevice string
 	if rawHeader := strings.TrimSpace(r.Header.Get(shareNameHeader)); rawHeader != "" {
 		if decoded, uerr := url.PathUnescape(rawHeader); uerr == nil {
 			shareName = sanitizeClientShareName(decoded)
 		}
 	}
-	mount := &guestClientMount{ctx: ctx, cancel: cancel, done: make(chan struct{}), name: shareName}
+	if rawHeader := strings.TrimSpace(r.Header.Get(shareDeviceHeader)); rawHeader != "" {
+		if decoded, uerr := url.PathUnescape(rawHeader); uerr == nil {
+			shareDevice = sanitizeClientShareName(decoded)
+		}
+	}
+	mount := &guestClientMount{ctx: ctx, cancel: cancel, done: make(chan struct{}), name: shareName, device: shareDevice}
 	s.mu.Lock()
 	available := s.ready && !s.closing && len(s.clientMounts) < 16 && s.clientMounts[path] == nil && !s.busy()
 	if available {

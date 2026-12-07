@@ -70,6 +70,7 @@ import { AudioControls, MicrophoneIndicator, useAudioInput, useAudioOutput } fro
 import { EnvironmentClock } from "./environment-clock";
 import { ProjectDialog } from "./project-dialog";
 import {
+  isDisconnectedClientWorkspace,
   readLocal,
   orderedTabs,
   splitTab,
@@ -586,6 +587,8 @@ function App() {
   const projects = groups.map(group => group.workspace);
   const selectedWorkspace = selectedProject || status?.workspace;
   const workspace = groups.find(group => group.folders.includes(selectedWorkspace))?.workspace || selectedWorkspace;
+  const disconnectedClientWorkspace = isDisconnectedClientWorkspace(status, workspace);
+  const statusClientWorkspaceDisconnected = isDisconnectedClientWorkspace(status, status?.workspace);
   const contentWorkspace =
     terminal && !showHome ? current.workspace : workspace;
   const setupProxy = needsProxySetup(settings, status, proxy);
@@ -2244,9 +2247,17 @@ function App() {
               }
             } : undefined}
             hostProjectProtected={isWireLinkCompanion}
+            hostDevice={status?.host_device || ""}
             onSessionReorder={(path, order) => changeTabMetadata({ ...metadata,
               sessionOrder: { ...metadata.sessionOrder, [path]: order } })}
-            onProjectSelect={setSelectedProject}
+            onProjectSelect={(path) => {
+              setSelectedProject(path);
+              if (statusClientWorkspaceDisconnected && status?.ready && !busy && path && !isDisconnectedClientWorkspace(status, path)) {
+                api("/projects/open", { workspace: path, add: false, activate: true })
+                  .then(() => refreshStatus.current?.())
+                  .catch(() => {});
+              }
+            }}
             onNewTerminal={newTerminal}
             terminalMenuAt={terminalMenuAt}
             onBrowser={openBrowser}
@@ -2576,7 +2587,7 @@ function App() {
                           if (!running && setupProxy) openSettings("network");
                           else if (!running || !status.ready)
                             startEnvironment(!running && guestSystem ? { guest_system: guestSystem.guest_system } : {});
-                          else if (!workspace)
+                          else if (!workspace || disconnectedClientWorkspace)
                             setProjectDialog({ path: "" });
                           else newTerminal(workspace, event.currentTarget);
                         }}
@@ -2589,7 +2600,7 @@ function App() {
                           <Power size={16} />
                         ) : !status.ready ? (
                           <RefreshCw size={16} />
-                        ) : !workspace ? (
+                        ) : !workspace || disconnectedClientWorkspace ? (
                           <FolderOpen size={16} />
                         ) : (
                           <TerminalSquare size={16} />
@@ -2602,7 +2613,7 @@ function App() {
                               : guestSystem?.pending ? tr("继续安装") : tr("启动 Cage 环境")
                             : !status.ready
                               ? tr("恢复浏览器")
-                              : !workspace
+                              : !workspace || disconnectedClientWorkspace
                                 ? tr("打开项目")
                                 : tr("新建终端")}
                       </button>
@@ -2627,7 +2638,18 @@ function App() {
                             </li>
                           ))}
                         </ul>
-                      ) : <p>{tr(status.project_error)}</p>}
+                      ) : <>
+                        <p>{tr(status.project_error)}</p>
+                        <div className="project-recovery-actions">
+                          <button
+                            type="button"
+                            disabled={!status.ready || busy}
+                            onClick={() => setProjectDialog({ path: "" })}
+                          >
+                            {tr("选择项目")}
+                          </button>
+                        </div>
+                      </>}
                     </div>
                   )}
                   {status.abandoned_guests?.length > 0 && (

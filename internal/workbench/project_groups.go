@@ -17,6 +17,7 @@ type projectGroup struct {
 	Workspace string   `json:"workspace"`
 	Name      string   `json:"name"`
 	Folders   []string `json:"folders"`
+	Device    string   `json:"device,omitempty"`
 }
 
 func (s *Server) readSharedProjects() (sharedProjects, error) {
@@ -61,12 +62,15 @@ func (s *Server) projectGroups() ([]projectGroup, error) {
 	for _, path := range paths {
 		if !covered[path] {
 			name := filepath.Base(path)
+			device := ""
 			if isClientMountPath(path) {
-				if label := s.clientMountName(path); label != "" {
+				label, dev := s.clientMountMeta(path)
+				if label != "" {
 					name = label
 				}
+				device = dev
 			}
-			groups = append(groups, projectGroup{Workspace: path, Name: name, Folders: []string{path}})
+			groups = append(groups, projectGroup{Workspace: path, Name: name, Folders: []string{path}, Device: device})
 		}
 	}
 	return groups, nil

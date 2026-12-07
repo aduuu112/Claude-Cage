@@ -164,14 +164,39 @@ func TestClientShareNameSanitizationAndProjectGroups(t *testing.T) {
 	s := &Server{
 		profile: dir,
 		clientMounts: map[string]*guestClientMount{
-			mountPath: {ctx: ctx, cancel: cancel, name: "demo-项目", ready: true},
+			mountPath: {ctx: ctx, cancel: cancel, name: "demo-项目", device: "Win-Workstation", ready: true},
 		},
 	}
 	groups, err := s.projectGroups()
 	if err != nil {
 		t.Fatalf("projectGroups failed: %v", err)
 	}
-	if len(groups) != 1 || groups[0].Workspace != mountPath || groups[0].Name != "demo-项目" {
+	if len(groups) != 1 || groups[0].Workspace != mountPath || groups[0].Name != "demo-项目" || groups[0].Device != "Win-Workstation" {
 		t.Fatalf("unexpected project groups for live client share: %+v", groups)
+	}
+}
+
+func TestClientShareMountIDStability(t *testing.T) {
+	profile := t.TempDir()
+	s1 := &Server{profile: profile}
+	s2 := &Server{profile: profile} // simulates restart with the same client profile
+
+	id1 := s1.clientShareMountID("host-instance-A", "/tmp/work/my-app")
+	id2 := s2.clientShareMountID("host-instance-A", "/tmp/work/my-app")
+	if !clientMountID.MatchString(id1) {
+		t.Fatalf("mount id %q does not match 32-hex format", id1)
+	}
+	if id1 != id2 {
+		t.Fatalf("mount id changed across restarts: %q != %q", id1, id2)
+	}
+	if otherDir := s1.clientShareMountID("host-instance-A", "/tmp/work/other-app"); otherDir == id1 {
+		t.Fatalf("distinct directories collided on mount id %q", id1)
+	}
+	if otherHost := s1.clientShareMountID("host-instance-B", "/tmp/work/my-app"); otherHost == id1 {
+		t.Fatalf("distinct hosts collided on mount id %q", id1)
+	}
+	otherMachine := &Server{profile: t.TempDir()}
+	if otherID := otherMachine.clientShareMountID("host-instance-A", "/tmp/work/my-app"); otherID == id1 {
+		t.Fatalf("distinct client machines collided on mount id %q", id1)
 	}
 }
