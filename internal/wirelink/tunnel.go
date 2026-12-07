@@ -223,9 +223,32 @@ func readListenPort(dev *device.Device) (int, error) {
 	return 0, errors.New("listen_port not found")
 }
 
+// PeerDialer is an optional HostTransport capability allowing the host to open
+// mTLS 1.3 connections to connected companions inside the userspace WireGuard tunnel.
+type PeerDialer interface {
+	DialPeerContext(ctx context.Context, addr string) (net.Conn, error)
+}
+
+// ClientListener is an optional ClientTransport capability allowing a companion
+// to serve strictly scoped /v1/files/* requests back to its paired host inside
+// the userspace WireGuard tunnel (never binding an OS port).
+type ClientListener interface {
+	ListenTCP(addr string) (net.Listener, error)
+}
+
 func (t *wgHostTransport) ListenPort() int            { return t.listenPort }
 func (t *wgHostTransport) MainListener() net.Listener { return t.mainLn }
 func (t *wgHostTransport) PairListener() net.Listener { return t.pairLn }
+
+func (t *wgHostTransport) DialPeerContext(ctx context.Context, addr string) (net.Conn, error) {
+	dctx := ctx
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		dctx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+	}
+	return t.tnet.DialContext(dctx, "tcp", addr)
+}
 
 func (t *wgHostTransport) SyncPeers(peers []PeerRecord) error {
 	t.mu.Lock()
@@ -462,6 +485,14 @@ func (c *wgClientTransport) DialContext(ctx context.Context, network, addr strin
 		defer cancel()
 	}
 	return c.tnet.DialContext(dctx, network, addr)
+}
+
+func (c *wgClientTransport) ListenTCP(addr string) (net.Listener, error) {
+	tcpAddr, err := net.ResolveTCPAddr("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	return c.tnet.ListenTCP(tcpAddr)
 }
 
 func (c *wgClientTransport) Close() error {

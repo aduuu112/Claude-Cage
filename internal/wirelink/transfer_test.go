@@ -111,29 +111,6 @@ func TestTransferSecurityBoundaries(t *testing.T) {
 	if tlsID.Pin != origPin {
 		t.Fatalf("SPKI pin changed after rotation")
 	}
-
-	// Empty-directory pruner preserves folders that still contain unverified files.
-	nonEmptyDir := filepath.Join(rootDir, "batch", "sub")
-	if err := os.MkdirAll(nonEmptyDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	newFile := filepath.Join(nonEmptyDir, "added-mid-transfer.txt")
-	if err := os.WriteFile(newFile, []byte("keep-me"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := RemoveEmptyDirInRoot(tr, "batch"); err != nil {
-		t.Fatalf("RemoveEmptyDirInRoot failed: %v", err)
-	}
-	if _, err := os.Stat(newFile); err != nil {
-		t.Fatalf("non-empty dir file must be preserved: %v", err)
-	}
-	_ = os.Remove(newFile)
-	if err := RemoveEmptyDirInRoot(tr, "batch"); err != nil {
-		t.Fatalf("RemoveEmptyDirInRoot empty cleanup failed: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(rootDir, "batch")); !os.IsNotExist(err) {
-		t.Fatalf("expected empty batch dir to be removed")
-	}
 }
 
 func TestEndToEndWireLinkFileTransferCopyResumeAndIntegrity(t *testing.T) {
@@ -301,15 +278,39 @@ func TestEndToEndWireLinkFileTransferCopyResumeAndIntegrity(t *testing.T) {
 		t.Fatalf("downloaded file mismatch")
 	}
 
-	// Preflight failure (empty directory or invalid mode) must emit "failed" progress so UI never hangs in "running".
+	// Security invariant: destructive /v1/files/trash endpoint must NOT exist (404).
+	trashReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, wireLinkBaseURL+"/v1/files/trash", strings.NewReader(`{}`))
+	trashResp, err := httpClient.Do(trashReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trashResp.Body.Close()
+	if trashResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for removed trash endpoint, got %d", trashResp.StatusCode)
+	}
+
+	// Preflight failure (empty directory or unsupported destructive mode) must emit "failed" progress.
 	if err := os.MkdirAll(filepath.Join(clientDataDir, "empty-dir"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	var lastProg TransferProgress
+	_, modeErr := RunTransferJob(ctx, clientRootStore, fc, TransferJobRequest{
+		JobID:        "job-bad-mode",
+		Direction:    "local_to_remote",
+		Mode:         "archive_move",
+		SourceRootID: clientRoot.ID,
+		SourcePaths:  []string{"dataset.bin"},
+		DestRootID:   hostRoot.ID,
+	}, func(p TransferProgress) {
+		lastProg = p
+	})
+	if modeErr == nil || lastProg.State != "failed" {
+		t.Fatalf("expected destructive archive_move mode to be rejected, got err=%v prog=%+v", modeErr, lastProg)
+	}
 	_, emptyErr := RunTransferJob(ctx, clientRootStore, fc, TransferJobRequest{
 		JobID:        "job-empty",
 		Direction:    "local_to_remote",
-		Mode:         "archive_move",
+		Mode:         "copy",
 		SourceRootID: clientRoot.ID,
 		SourcePaths:  []string{"empty-dir"},
 		DestRootID:   hostRoot.ID,
@@ -319,7 +320,79 @@ func TestEndToEndWireLinkFileTransferCopyResumeAndIntegrity(t *testing.T) {
 	if emptyErr == nil || lastProg.State != "failed" || lastProg.Error == "" {
 		t.Fatalf("expected empty-dir preflight to emit failed progress, got err=%v prog=%+v", emptyErr, lastProg)
 	}
-	if _, statErr := os.Stat(filepath.Join(clientDataDir, "empty-dir")); statErr != nil {
-		t.Fatalf("empty source directory must not be removed on failed transfer: %v", statErr)
+
+	// Bidirectional host-initiated transfer over the same WireGuard + mTLS 1.3 tunnel!
+	hostStatus, err := hostSrv.Status()
+	if err != nil || len(hostStatus.Peers) != 1 {
+		t.Fatalf("expected 1 paired peer on host, got st=%+v err=%v", hostStatus, err)
+	}
+	peerID := hostStatus.Peers[0].ID
+	hostToPeerFC, _, err := hostSrv.PeerFileClient(peerID)
+	if err != nil {
+		t.Fatalf("HostServer.PeerFileClient failed: %v", err)
+	}
+	peerRoots, err := hostToPeerFC.ListRoots(ctx)
+	foundClientRoot := false
+	for _, r := range peerRoots.Roots {
+		if r.ID == clientRoot.ID {
+			foundClientRoot = true
+			break
+		}
+	}
+	if err != nil || !foundClientRoot {
+		t.Fatalf("host listing companion roots failed: res=%+v err=%v", peerRoots, err)
+	}
+
+	// Host -> Companion push
+	hostDoc := []byte("host-initiated-document-payload")
+	if err := os.WriteFile(filepath.Join(hostDataDir, "host-doc.txt"), hostDoc, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pushProg, err := RunTransferJob(ctx, hostSrv.FileRoots(), hostToPeerFC, TransferJobRequest{
+		JobID:        "host-push-1",
+		PeerID:       peerID,
+		Direction:    "local_to_remote",
+		Mode:         "copy",
+		SourceRootID: hostRoot.ID,
+		SourcePaths:  []string{"host-doc.txt"},
+		DestRootID:   clientRoot.ID,
+		DestDir:      "from-host-push",
+	}, nil)
+	if err != nil || pushProg.State != "completed" {
+		t.Fatalf("host->companion transfer failed: prog=%+v err=%v", pushProg, err)
+	}
+	pushedBytes, err := os.ReadFile(filepath.Join(clientDataDir, "from-host-push", "host-doc.txt"))
+	if err != nil || !bytes.Equal(pushedBytes, hostDoc) {
+		t.Fatalf("host->companion file mismatch: %q err=%v", string(pushedBytes), err)
+	}
+
+	// Companion -> Host pull initiated from Host
+	pullProg, err := RunTransferJob(ctx, hostSrv.FileRoots(), hostToPeerFC, TransferJobRequest{
+		JobID:        "host-pull-1",
+		PeerID:       peerID,
+		Direction:    "remote_to_local",
+		Mode:         "copy",
+		SourceRootID: clientRoot.ID,
+		SourcePaths:  []string{"dataset.bin"},
+		DestRootID:   hostRoot.ID,
+		DestDir:      "pulled-by-host",
+	}, nil)
+	if err != nil || pullProg.State != "completed" {
+		t.Fatalf("companion->host pull from host failed: prog=%+v err=%v", pullProg, err)
+	}
+	pulledBytes, err := os.ReadFile(filepath.Join(hostDataDir, "pulled-by-host", "dataset.bin"))
+	if err != nil || !bytes.Equal(pulledBytes, payload) {
+		t.Fatalf("companion->host pulled file mismatch")
+	}
+
+	// Revoking the peer immediately blocks further host->companion file access.
+	if err := hostSrv.RevokePeer(peerID); err != nil {
+		t.Fatalf("RevokePeer failed: %v", err)
+	}
+	if _, _, err := hostSrv.PeerFileClient(peerID); err == nil {
+		t.Fatalf("expected PeerFileClient to reject revoked peer")
+	}
+	if _, err := hostToPeerFC.ListRoots(ctx); err == nil {
+		t.Fatalf("expected existing peer file client to fail after revocation")
 	}
 }

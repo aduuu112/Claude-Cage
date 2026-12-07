@@ -3869,5 +3869,21 @@
   "停止共享后将立即从主机卸载该目录，你的本机原文件不会被删除。": "Ce dossier sera immédiatement démonté de l'hôte. Vos fichiers locaux d'origine ne seront pas supprimés.",
   "主机本机项目请在主机端管理": "Gérez les projets locaux de l'hôte directement sur l'hôte",
   "本机项目共享已断开，请在本机重新选择文件夹": "Le partage du projet local a été interrompu. Veuillez sélectionner à nouveau le dossier sur cet ordinateur",
-  "副机": "Client"
+  "副机": "Client",
+  "在已授权目录之间加密直传文件（自动校验完整性，不会删除原文件）。": "Transférez des fichiers chiffrés directement entre dossiers autorisés (vérification automatique d’intégrité, sans supprimer les fichiers d’origine).",
+  "管理共享区": "Gérer les dossiers partagés",
+  "收起共享区": "Masquer les dossiers partagés",
+  "返回上级": "Dossier parent",
+  "开始传输": "Démarrer le transfert",
+  "自动校验 SHA-256，原文件保持不变。": "Vérification SHA-256 automatique ; les fichiers d’origine restent intacts.",
+  "添加本机共享目录…": "Ajouter un dossier partagé local…",
+  "暂无共享目录": "Aucun dossier partagé",
+  "尚未添加本机共享目录": "Aucun dossier partagé local n’a encore été ajouté",
+  "尚未配对任何副机，请先在「多机协同」中添加副机。": "Aucun appareil client n’est encore associé. Ajoutez-en un dans « Collaboration multi-appareils ».",
+  "对端设备当前离线，请确认对方已保持连接后刷新。": "L’appareil distant est hors ligne. Vérifiez qu’il reste connecté puis actualisez.",
+  "对方尚未添加共享目录，请在对方「跨机传输 → 管理共享区」中添加后刷新。": "L’autre appareil n’a pas encore ajouté de dossier partagé. Ajoutez-en un dans « Transfert entre appareils → Gérer les dossiers partagés » puis actualisez.",
+  "选择目标设备": "Sélectionner l’appareil cible",
+  "确认解绑？": "Confirmer la dissociation ?",
+  "关闭提示": "Fermer la notification",
+  "请先通过多机协同（WireLink）连接主机后再使用跨机传输。": "Connectez-vous d’abord à l’hôte via WireLink avant d’utiliser le transfert entre appareils."
 }

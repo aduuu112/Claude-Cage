@@ -262,91 +262,6 @@ func HashFileInRoot(root TransferRoot, relPath string) (string, int64, error) {
 	return hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
-// SafeTrashInRoot verifies the path lies inside root via os.OpenRoot (rejecting symlinks/escapes)
-// and moves it safely into the OS Trash / Recycle Bin.
-func SafeTrashInRoot(root TransferRoot, relPath, expectedSHA256 string) error {
-	if !root.Writable {
-		return errors.New("该目录为只读授权，不允许归档移除")
-	}
-	rel, err := CleanRelPath(relPath)
-	if err != nil || rel == "" {
-		return errors.New("禁止移除授权根目录本身")
-	}
-	osRoot, err := os.OpenRoot(root.Path)
-	if err != nil {
-		return errors.New("无法打开授权目录")
-	}
-	defer osRoot.Close()
-
-	target := filepath.FromSlash(rel)
-	info, err := osRoot.Lstat(target)
-	if err != nil {
-		return errors.New("待归档文件不存在")
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return errors.New("禁止移除符号链接")
-	}
-	if expectedSHA256 != "" && !info.IsDir() {
-		got, _, herr := HashFileInRoot(root, rel)
-		if herr != nil || !EqualSecret(got, strings.ToLower(expectedSHA256)) {
-			return errors.New("源文件哈希已变化，为保护数据已中止移除")
-		}
-	}
-	absTarget := filepath.Join(root.Path, target)
-	return MoveToTrash(absTarget)
-}
-
-// RemoveEmptyDirInRoot removes empty subdirectories bottom-up starting at relPath
-// inside os.OpenRoot. Non-empty directories (e.g., if a user added a new file
-// during a transfer) are preserved safely untouched.
-func RemoveEmptyDirInRoot(root TransferRoot, relPath string) error {
-	if !root.Writable {
-		return errors.New("该目录为只读授权，不允许清理目录")
-	}
-	rel, err := CleanRelPath(relPath)
-	if err != nil || rel == "" {
-		return errors.New("禁止移除授权根目录本身")
-	}
-	osRoot, err := os.OpenRoot(root.Path)
-	if err != nil {
-		return errors.New("无法打开授权目录")
-	}
-	defer osRoot.Close()
-
-	target := filepath.FromSlash(rel)
-	info, err := osRoot.Lstat(target)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return nil
-	}
-	var dirs []string
-	_ = fs.WalkDir(osRoot.FS(), filepath.ToSlash(target), func(p string, d fs.DirEntry, werr error) error {
-		if werr != nil || d == nil {
-			return nil
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			if d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() {
-			dirs = append(dirs, p)
-		}
-		return nil
-	})
-	// Remove deepest directories first; osRoot.Remove fails safely on non-empty dirs.
-	for i := len(dirs) - 1; i >= 0; i-- {
-		_ = osRoot.Remove(filepath.FromSlash(dirs[i]))
-	}
-	return nil
-}
-
 func partRelPath(rel, transferID string) string {
 	parentRel := path.Dir(rel)
 	partName := "." + path.Base(rel) + "." + transferID + partSuffix
@@ -356,11 +271,43 @@ func partRelPath(rel, transferID string) string {
 	return partName
 }
 
+// fileTransferService serves strictly scoped read + verified atomic upload
+// endpoints under /v1/files/* inside explicitly authorized TransferRoots.
+// No remote deletion or trash endpoint is exposed.
+type fileTransferService struct {
+	roots    *TransferRootStore
+	hostName func() string
+}
+
+func newFileTransferHandler(roots *TransferRootStore, hostName func() string) http.Handler {
+	return &fileTransferService{roots: roots, hostName: hostName}
+}
+
 func (h *HostServer) handleFiles(w http.ResponseWriter, r *http.Request) {
+	(&fileTransferService{roots: h.fileRoots, hostName: h.hostName}).ServeHTTP(w, r)
+}
+
+func (svc *fileTransferService) displayHostName() string {
+	if svc.hostName != nil {
+		if n := strings.TrimSpace(svc.hostName()); n != "" {
+			return n
+		}
+	}
+	if n, err := os.Hostname(); err == nil && strings.TrimSpace(n) != "" {
+		return strings.TrimSuffix(strings.TrimSpace(n), ".local")
+	}
+	return "Cage"
+}
+
+func (svc *fileTransferService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !strings.HasPrefix(r.URL.Path, "/v1/files/") {
+		http.NotFound(w, r)
+		return
+	}
 	sub := strings.TrimPrefix(r.URL.Path, "/v1/files/")
 	switch {
 	case r.Method == http.MethodGet && sub == "roots":
-		roots, err := h.fileRoots.List()
+		roots, err := svc.roots.List()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -368,12 +315,12 @@ func (h *HostServer) handleFiles(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"os":        runtime.GOOS,
-			"host_name": h.hostName(),
+			"host_name": svc.displayHostName(),
 			"roots":     roots,
 		})
 
 	case r.Method == http.MethodGet && sub == "list":
-		root, err := h.fileRoots.Get(r.URL.Query().Get("root"))
+		root, err := svc.roots.Get(r.URL.Query().Get("root"))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
@@ -393,7 +340,7 @@ func (h *HostServer) handleFiles(w http.ResponseWriter, r *http.Request) {
 		})
 
 	case r.Method == http.MethodGet && sub == "stat":
-		root, err := h.fileRoots.Get(r.URL.Query().Get("root"))
+		root, err := svc.roots.Get(r.URL.Query().Get("root"))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
@@ -407,7 +354,7 @@ func (h *HostServer) handleFiles(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(st)
 
 	case r.Method == http.MethodGet && sub == "hash":
-		root, err := h.fileRoots.Get(r.URL.Query().Get("root"))
+		root, err := svc.roots.Get(r.URL.Query().Get("root"))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
@@ -421,34 +368,13 @@ func (h *HostServer) handleFiles(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"sha256": sum, "size": size})
 
 	case r.Method == http.MethodGet && sub == "download":
-		h.handleFileDownload(w, r)
+		svc.handleFileDownload(w, r)
 
 	case r.Method == http.MethodPost && sub == "upload":
-		h.handleFileUpload(w, r)
+		svc.handleFileUpload(w, r)
 
 	case (r.Method == http.MethodGet || r.Method == http.MethodDelete) && sub == "part":
-		h.handleFilePart(w, r)
-
-	case r.Method == http.MethodPost && sub == "rmdir-empty":
-		var in struct {
-			Root string `json:"root"`
-			Path string `json:"path"`
-		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&in); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
-			return
-		}
-		root, err := h.fileRoots.Get(in.Root)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusNotFound)
-			return
-		}
-		if err := RemoveEmptyDirInRoot(root, in.Path); err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+		svc.handleFilePart(w, r)
 
 	case r.Method == http.MethodPost && sub == "mkdir":
 		var in struct {
@@ -459,7 +385,7 @@ func (h *HostServer) handleFiles(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
-		root, err := h.fileRoots.Get(in.Root)
+		root, err := svc.roots.Get(in.Root)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
@@ -490,35 +416,13 @@ func (h *HostServer) handleFiles(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 
-	case r.Method == http.MethodPost && sub == "trash":
-		var in struct {
-			Root           string `json:"root"`
-			Path           string `json:"path"`
-			ExpectedSHA256 string `json:"expected_sha256,omitempty"`
-		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&in); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
-			return
-		}
-		root, err := h.fileRoots.Get(in.Root)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusNotFound)
-			return
-		}
-		if err := SafeTrashInRoot(root, in.Path, in.ExpectedSHA256); err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
-
 	default:
 		http.NotFound(w, r)
 	}
 }
 
-func (h *HostServer) handleFileDownload(w http.ResponseWriter, r *http.Request) {
-	root, err := h.fileRoots.Get(r.URL.Query().Get("root"))
+func (svc *fileTransferService) handleFileDownload(w http.ResponseWriter, r *http.Request) {
+	root, err := svc.roots.Get(r.URL.Query().Get("root"))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
@@ -550,9 +454,9 @@ func (h *HostServer) handleFileDownload(w http.ResponseWriter, r *http.Request) 
 	http.ServeContent(w, r, path.Base(rel), info.ModTime(), f)
 }
 
-func (h *HostServer) handleFilePart(w http.ResponseWriter, r *http.Request) {
+func (svc *fileTransferService) handleFilePart(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	root, err := h.fileRoots.Get(q.Get("root"))
+	root, err := svc.roots.Get(q.Get("root"))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
@@ -597,9 +501,9 @@ func (h *HostServer) handleFilePart(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"exists": true, "size": info.Size()})
 }
 
-func (h *HostServer) handleFileUpload(w http.ResponseWriter, r *http.Request) {
+func (svc *fileTransferService) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	root, err := h.fileRoots.Get(q.Get("root"))
+	root, err := svc.roots.Get(q.Get("root"))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return

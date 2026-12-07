@@ -138,6 +138,7 @@ export function SettingsPanel({
   const remoteClient = isRemoteClient();
   const wireLinkDirect = Boolean(remoteClient && getClientContext().wirelink_direct);
   const [wireLinkEnabled, setWireLinkEnabled] = useState(false);
+  const [transferPeerId, setTransferPeerId] = useState("");
   useEffect(() => {
     if (remoteClient) return;
     let active = true;
@@ -371,17 +372,17 @@ export function SettingsPanel({
             (remoteClient ? (
               <WireLinkClientSettings
                 onConfirm={onConfirm}
-                onOpenTransfer={wireLinkDirect ? () => setSection("transfer") : undefined}
+                onOpenTransfer={wireLinkDirect ? () => { setTransferPeerId(""); setSection("transfer"); } : undefined}
               />
             ) : (
               <WireLinkHostSettings
                 status={status}
                 onConfirm={onConfirm}
-                onOpenTransfer={() => setSection("transfer")}
+                onOpenTransfer={(peerId = "") => { setTransferPeerId(typeof peerId === "string" ? peerId : ""); setSection("transfer"); }}
                 onEnabledChange={setWireLinkEnabled}
               />
             ))}
-          {section === "transfer" && <FileTransferPanel onConfirm={onConfirm} />}
+          {section === "transfer" && <FileTransferPanel onConfirm={onConfirm} initialPeerId={transferPeerId} />}
           <fieldset className="settings-fields" disabled={busy && !(section === "project" && status.storage_recovery?.required)}>
             {section === "mobile" && (isRemoteClient()
               ? <section className="section-title"><h3>{tr("远程连接")}</h3><p>{tr("请先切换到这台电脑的本机环境，再生成或管理手机配对码。")}</p></section>

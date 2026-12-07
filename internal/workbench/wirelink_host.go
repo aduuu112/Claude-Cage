@@ -73,6 +73,18 @@ func (s *Server) wireLinkRoutes(mux *discoverableMux) {
 	mux.HandleFunc("POST /api/wirelink/host/pair", s.wireLinkHostStartPair)
 	mux.HandleFunc("DELETE /api/wirelink/host/pair", s.wireLinkHostCancelPair)
 	mux.HandleFunc("DELETE /api/wirelink/host/peers/{id}", s.wireLinkHostRevokePeer)
+	mux.HandleFunc("GET /api/wirelink/transfer/peers", s.wireLinkHostTransfer)
+	mux.HandleFunc("GET /api/wirelink/transfer/local/roots", s.wireLinkHostTransfer)
+	mux.HandleFunc("POST /api/wirelink/transfer/local/roots", s.wireLinkHostTransfer)
+	mux.HandleFunc("DELETE /api/wirelink/transfer/local/roots/{id}", s.wireLinkHostTransfer)
+	mux.HandleFunc("GET /api/wirelink/transfer/local/list", s.wireLinkHostTransfer)
+	mux.HandleFunc("GET /api/wirelink/transfer/remote/roots", s.wireLinkHostTransfer)
+	mux.HandleFunc("GET /api/wirelink/transfer/remote/list", s.wireLinkHostTransfer)
+	mux.HandleFunc("POST /api/wirelink/transfer/remote/mkdir", s.wireLinkHostTransfer)
+	mux.HandleFunc("GET /api/wirelink/transfer/jobs", s.wireLinkHostTransfer)
+	mux.HandleFunc("GET /api/wirelink/transfer/jobs/events", s.wireLinkHostTransfer)
+	mux.HandleFunc("POST /api/wirelink/transfer/jobs", s.wireLinkHostTransfer)
+	mux.HandleFunc("POST /api/wirelink/transfer/jobs/{id}/cancel", s.wireLinkHostTransfer)
 }
 
 func (s *Server) requireLocalWorkloadForWireLink(w http.ResponseWriter) bool {

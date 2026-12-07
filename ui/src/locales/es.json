@@ -3869,5 +3869,21 @@
   "停止共享后将立即从主机卸载该目录，你的本机原文件不会被删除。": "Esta carpeta se desmontará inmediatamente del equipo anfitrión. Tus archivos locales originales no se eliminarán.",
   "主机本机项目请在主机端管理": "Administra los proyectos del equipo anfitrión directamente desde el anfitrión",
   "本机项目共享已断开，请在本机重新选择文件夹": "Se desconectó la carpeta local compartida. Vuelve a seleccionarla en este equipo",
-  "副机": "Cliente"
+  "副机": "Cliente",
+  "在已授权目录之间加密直传文件（自动校验完整性，不会删除原文件）。": "Transfiere archivos cifrados directamente entre carpetas autorizadas (verificación automática de integridad, sin borrar archivos originales).",
+  "管理共享区": "Gestionar carpetas compartidas",
+  "收起共享区": "Ocultar carpetas compartidas",
+  "返回上级": "Subir un nivel",
+  "开始传输": "Iniciar transferencia",
+  "自动校验 SHA-256，原文件保持不变。": "Verificación SHA-256 automática; los archivos originales no se modifican.",
+  "添加本机共享目录…": "Añadir carpeta compartida local…",
+  "暂无共享目录": "Sin carpetas compartidas",
+  "尚未添加本机共享目录": "Aún no se ha añadido ninguna carpeta compartida local",
+  "尚未配对任何副机，请先在「多机协同」中添加副机。": "Aún no hay equipos cliente vinculados. Añade uno primero en «Colaboración multiequipo».",
+  "对端设备当前离线，请确认对方已保持连接后刷新。": "El dispositivo remoto está sin conexión. Comprueba que siga conectado y actualiza.",
+  "对方尚未添加共享目录，请在对方「跨机传输 → 管理共享区」中添加后刷新。": "El otro equipo aún no ha añadido carpetas compartidas. Añádelas en «Transferencia entre equipos → Gestionar carpetas compartidas» y actualiza.",
+  "选择目标设备": "Seleccionar dispositivo de destino",
+  "确认解绑？": "¿Confirmar desvinculación?",
+  "关闭提示": "Cerrar aviso",
+  "请先通过多机协同（WireLink）连接主机后再使用跨机传输。": "Conéctate primero al equipo anfitrión mediante colaboración multiequipo (WireLink) para usar la transferencia entre equipos."
 }

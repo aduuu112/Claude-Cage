@@ -391,9 +391,9 @@ export function WireLinkHostSettings({ status, onConfirm, onOpenTransfer, onEnab
                       </div>
                       <div className="wl-row-actions">
                         {onOpenTransfer && (
-                          <button type="button" onClick={onOpenTransfer}>
+                          <button type="button" onClick={() => onOpenTransfer(peer.id)}>
                             <ArrowLeftRight size={14} />
-                            {tr("传输目录")}
+                            {tr("跨机传输")}
                           </button>
                         )}
                         <button type="button" disabled={busy} onClick={() => revokePeer(peer)}>

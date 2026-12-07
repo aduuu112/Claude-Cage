@@ -231,6 +231,10 @@
   border-top: 0;
 }
 
+.wl-onboard-row.is-selected {
+  background: color-mix(in srgb, var(--selected) 55%, var(--paper));
+}
+
 .wl-onboard-links {
   display: flex;
   flex-direction: column;

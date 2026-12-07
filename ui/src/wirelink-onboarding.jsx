@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Computer, LoaderCircle, RefreshCw, Server, ShieldCheck, Trash2, Wrench } from "lucide-react";
+import { Check, Computer, LoaderCircle, RefreshCw, Server, ShieldCheck, Trash2, Wrench } from "lucide-react";
 import { api } from "./api";
 import { LanguageSettings } from "./language-settings";
 import logo from "./logo.png";
@@ -33,6 +33,7 @@ export function WireLinkOnboarding({
   const [endpointOverride, setEndpointOverride] = useState("");
   const [showAdvancedEndpoint, setShowAdvancedEndpoint] = useState(false);
   const [showRepair, setShowRepair] = useState(false);
+  const [confirmingUnbind, setConfirmingUnbind] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const autoAttempted = useRef(false);
@@ -137,6 +138,7 @@ export function WireLinkOnboarding({
     setError("");
     try {
       await api(`/client/hosts/${encodeURIComponent(target.id)}`, undefined, "DELETE");
+      setConfirmingUnbind(false);
       setSelectedHostId("");
       if (onReloadHosts) {
         await onReloadHosts();
@@ -225,13 +227,25 @@ export function WireLinkOnboarding({
                       <RefreshCw size={14} />
                       {tr("重试连接")}
                     </button>
-                    <button type="button" onClick={() => setShowRepair(true)}>
+                    <button type="button" onClick={() => { setConfirmingUnbind(false); setShowRepair(true); }}>
                       {tr("重新配对主机")}
                     </button>
-                    <button type="button" className="quiet-button" onClick={() => unbindHost(primaryHost)}>
-                      <Trash2 size={14} />
-                      {tr("解除绑定")}
-                    </button>
+                    {confirmingUnbind ? (
+                      <>
+                        <button type="button" className="danger-button" disabled={submitting} onClick={() => unbindHost(primaryHost)}>
+                          <Trash2 size={14} />
+                          {tr("确认解绑？")}
+                        </button>
+                        <button type="button" className="quiet-button" disabled={submitting} onClick={() => setConfirmingUnbind(false)}>
+                          {tr("取消")}
+                        </button>
+                      </>
+                    ) : (
+                      <button type="button" className="quiet-button" onClick={() => setConfirmingUnbind(true)}>
+                        <Trash2 size={14} />
+                        {tr("解除绑定")}
+                      </button>
+                    )}
                   </div>
                 </>
               )}
@@ -279,31 +293,36 @@ export function WireLinkOnboarding({
           </div>
           {discovered.length > 0 ? (
             <div>
-              {discovered.map((item) => (
-                <div className="wl-onboard-row" key={`${item.instance_prefix}-${item.ip}`}>
-                  <div className="wl-peer-lead">
-                    <span className="wl-peer-icon">
-                      <Computer size={16} strokeWidth={1.75} />
-                    </span>
-                    <span className="settings-row-copy">
-                      <strong>{item.name}</strong>
-                      <small className="wl-peer-meta">
-                        <span className={`wl-dot ${item.pairing_open ? "is-ok" : ""}`} />
-                        {item.ip} · {item.pairing_open ? tr("配对窗口已开启") : tr("请在主机生成配对码")}
-                      </small>
-                    </span>
+              {discovered.map((item) => {
+                const isPicked = endpointOverride === item.endpoint;
+                return (
+                  <div className={`wl-onboard-row ${isPicked ? "is-selected" : ""}`} key={`${item.instance_prefix}-${item.ip}`}>
+                    <div className="wl-peer-lead">
+                      <span className="wl-peer-icon">
+                        <Computer size={16} strokeWidth={1.75} />
+                      </span>
+                      <span className="settings-row-copy">
+                        <strong>{item.name}</strong>
+                        <small className="wl-peer-meta">
+                          <span className={`wl-dot ${item.pairing_open ? "is-ok" : ""}`} />
+                          {item.ip} · {item.pairing_open ? tr("配对窗口已开启") : tr("请在主机生成配对码")}
+                        </small>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className={isPicked ? "primary" : undefined}
+                      onClick={() => {
+                        setEndpointOverride(item.endpoint);
+                        inputRef.current?.focus();
+                      }}
+                    >
+                      {isPicked && <Check size={14} />}
+                      {isPicked ? tr("已选择") : tr("选择")}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEndpointOverride(item.endpoint);
-                      inputRef.current?.focus();
-                    }}
-                  >
-                    {tr("选择")}
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           ) : (
             <div className="wl-onboard-body">

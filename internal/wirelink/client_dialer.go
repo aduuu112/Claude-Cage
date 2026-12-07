@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -46,19 +47,28 @@ type TunnelSession struct {
 	transport     ClientTransport
 	tlsCfg        *tls.Config
 	hostAddr      string
+	fileLn        net.Listener
+	fileSrv       *http.Server
 	httpMu        sync.Mutex
 	httpTransport *http.Transport
 	httpClient    *http.Client
 	closeOnce     sync.Once
 }
 
-// Close tears down idle HTTP connections and the underlying userspace WireGuard transport.
+// Close tears down idle HTTP connections, the companion file-transfer listener,
+// and the underlying userspace WireGuard transport.
 func (s *TunnelSession) Close() error {
 	if s == nil {
 		return nil
 	}
 	var err error
 	s.closeOnce.Do(func() {
+		if s.fileSrv != nil {
+			_ = s.fileSrv.Close()
+		}
+		if s.fileLn != nil {
+			_ = s.fileLn.Close()
+		}
 		s.httpMu.Lock()
 		ht := s.httpTransport
 		s.httpMu.Unlock()
@@ -382,7 +392,7 @@ func DialHost(
 			HostWGIP:           hostWGIP,
 			PSK:                psk,
 			Endpoints:          []string{ep},
-		}, tlsCfg, factory)
+		}, tlsCfg, tlsID, hostSPKIPin, clientProfileDir, factory)
 		cancelTry()
 		if aerr == nil {
 			return sess, nil
@@ -398,12 +408,23 @@ func DialHost(
 	return nil, lastErr
 }
 
+func transferRootDirForProfile(profileDir string) string {
+	cleaned := filepath.Clean(profileDir)
+	if filepath.Base(cleaned) == "desktop-entry" {
+		return filepath.Dir(cleaned)
+	}
+	return cleaned
+}
+
 func attemptDialEndpoint(
 	ctx context.Context,
 	ep string,
 	hostAddr string,
 	cfg ClientTransportConfig,
 	tlsCfg *tls.Config,
+	clientIdentity *TLSIdentity,
+	hostSPKIPin string,
+	clientProfileDir string,
 	factory ClientTransportFactory,
 ) (*TunnelSession, bool, error) {
 	tr, err := factory(ctx, cfg)
@@ -444,6 +465,27 @@ func attemptDialEndpoint(
 		return nil, true, errors.New("主机返回了无效的入口清单")
 	}
 	sess.Entry = entry
+
+	// Expose companion's explicitly authorized TransferRoots back to the exact
+	// paired host inside the private userspace WireGuard netstack over mTLS 1.3
+	// so both host and companion have symmetric dual-pane file transfer.
+	if listenerCap, ok := tr.(ClientListener); ok && cfg.ClientWGIP != "" && clientIdentity != nil && hostSPKIPin != "" && clientProfileDir != "" {
+		if srvTLS, serr := ServerTLSConfig(clientIdentity, func(pin string) bool {
+			return EqualSecret(pin, hostSPKIPin)
+		}); serr == nil {
+			if rawLn, lerr := listenerCap.ListenTCP(net.JoinHostPort(cfg.ClientWGIP, strconv.Itoa(HostTunnelPort))); lerr == nil {
+				tlsLn := &verifiedTLSListener{Listener: tls.NewListener(rawLn, srvTLS), track: false}
+				roots := NewTransferRootStore(transferRootDirForProfile(clientProfileDir))
+				srv := &http.Server{
+					Handler:           newFileTransferHandler(roots, nil),
+					ReadHeaderTimeout: 15 * time.Second,
+				}
+				sess.fileLn = tlsLn
+				sess.fileSrv = srv
+				go func() { _ = srv.Serve(tlsLn) }()
+			}
+		}
+	}
 	return sess, false, nil
 }
 

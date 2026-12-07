@@ -3869,5 +3869,21 @@
   "停止共享后将立即从主机卸载该目录，你的本机原文件不会被删除。": "Galkaan isla markiiba waa laga furi doonaa martigeliyaha, faylashaada asalka ah ee maxalliga ahna lama tirtiri doono.",
   "主机本机项目请在主机端管理": "Fadlan ku maamul mashaariicda martigeliyaha kombiyuutarka martigeliyaha",
   "本机项目共享已断开，请在本机重新选择文件夹": "Wadaagista mashruuca maxalliga ah waa go'day, fadlan galka mar kale ka dooro kombiyuutarkan",
-  "副机": "Macmiil"
+  "副机": "Macmiil",
+  "在已授权目录之间加密直传文件（自动校验完整性，不会删除原文件）。": "Si toos ah oo siraysan ugu gudbi faylasha u dhexeeya galalka la oggolaaday (hubin toos ah, faylasha asalka lama tiro).",
+  "管理共享区": "Maamul galalka la wadaago",
+  "收起共享区": "Qari galalka la wadaago",
+  "返回上级": "Kor u noqo",
+  "开始传输": "Bilow gudbinta",
+  "自动校验 SHA-256，原文件保持不变。": "Hubin toos ah oo SHA-256 ah; faylasha asalka lama taabto.",
+  "添加本机共享目录…": "Ku dar gal la wadaago oo gudaha ah…",
+  "暂无共享目录": "Ma jiraan galal la wadaago",
+  "尚未添加本机共享目录": "Weli lama darin gal la wadaago oo gudaha ah",
+  "尚未配对任何副机，请先在「多机协同」中添加副机。": "Weli lama lammaanin qalab macmiil. Marka hore ku dar gudaha «Wada-shaqaynta qalabka badan».",
+  "对端设备当前离线，请确认对方已保持连接后刷新。": "Qalabka kale hadda khadka kama jiro. Hubi inuu ku xiran yahay kaddibna cusboonaysii.",
+  "对方尚未添加共享目录，请在对方「跨机传输 → 管理共享区」中添加后刷新。": "Qalabka kale weli kuma darin gal la wadaago. Ku dar «Gudbinta qalabka → Maamul galalka la wadaago» ee qalabkaas kaddibna cusboonaysii.",
+  "选择目标设备": "Dooro qalabka bartilmaameedka",
+  "确认解绑？": "Xaqiiji ka-gooynta?",
+  "关闭提示": "Xir ogeysiiska",
+  "请先通过多机协同（WireLink）连接主机后再使用跨机传输。": "Marka hore ku xir host-ga adigoo adeegsanaya WireLink ka hor intaadan isticmaalin gudbinta faylasha."
 }

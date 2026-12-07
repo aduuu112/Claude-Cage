@@ -106,13 +106,12 @@ func evictCompletedJobsLocked(h *transferJobHub, limit int) {
 }
 
 func (s *Server) ensureTransferHub() *transferJobHub {
-	g := s.remote
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.transferJobs == nil {
-		g.transferJobs = newTransferJobHub()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.transferJobs == nil {
+		s.transferJobs = newTransferJobHub()
 	}
-	return g.transferJobs
+	return s.transferJobs
 }
 
 func (s *Server) localTransferRootStore() *wirelink.TransferRootStore {
@@ -134,11 +133,103 @@ func (s *Server) activeWireLinkSession(connID string) *remotehost.Session {
 	return sess
 }
 
+func (s *Server) wireLinkHostTransfer(w http.ResponseWriter, r *http.Request) {
+	if !s.requireLocalWorkloadForWireLink(w) {
+		return
+	}
+	sub := strings.TrimPrefix(r.URL.Path, "/api/wirelink/transfer/")
+	s.serveTransferAPI(w, r, sub, true)
+}
+
 func (s *Server) clientTransferRequest(w http.ResponseWriter, r *http.Request, path string) {
 	sub := strings.TrimPrefix(path, "transfer/")
+	s.serveTransferAPI(w, r, sub, false)
+}
+
+type transferPeerInfo struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	OS     string `json:"os,omitempty"`
+	Role   string `json:"role"` // "host" | "client"
+	Online bool   `json:"online"`
+}
+
+func (s *Server) resolveTransferPeer(r *http.Request, peerID string, hostMode bool) (*wirelink.FileClient, context.Context, error) {
+	if !hostMode {
+		sess := s.activeWireLinkSession(requestConnection(r))
+		if sess == nil {
+			return nil, nil, errors.New("请先通过多机协同（WireLink）连接主机")
+		}
+		return wirelink.NewFileClient(sess.WireLinkHTTP), sess.Context, nil
+	}
+	h := s.ensureWireLinkHost()
+	if peerID == "" {
+		st, err := h.Status()
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, p := range st.Peers {
+			if p.Online {
+				peerID = p.ID
+				break
+			}
+		}
+		if peerID == "" && len(st.Peers) > 0 {
+			peerID = st.Peers[0].ID
+		}
+	}
+	if peerID == "" {
+		return nil, nil, errors.New("暂无已配对副机，请先在「设置 → 多机协同」配对副机")
+	}
+	fc, _, err := h.PeerFileClient(peerID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return fc, h.RunContext(), nil
+}
+
+func (s *Server) serveTransferAPI(w http.ResponseWriter, r *http.Request, sub string, hostMode bool) {
 	localStore := s.localTransferRootStore()
 
 	switch {
+	case r.Method == http.MethodGet && sub == "peers":
+		if !hostMode {
+			sess := s.activeWireLinkSession(requestConnection(r))
+			peers := []transferPeerInfo{}
+			if sess != nil {
+				ctx := s.remote.context()
+				name := ctx.Name
+				if name == "" {
+					name = "Host"
+				}
+				peers = append(peers, transferPeerInfo{
+					ID:     "host",
+					Name:   name,
+					OS:     ctx.ServerPlatform,
+					Role:   "host",
+					Online: true,
+				})
+			}
+			jsonReply(w, map[string]any{"role": "client", "peers": peers})
+			return
+		}
+		st, err := s.ensureWireLinkHost().Status()
+		if err != nil {
+			requestError(w, err)
+			return
+		}
+		peers := make([]transferPeerInfo, 0, len(st.Peers))
+		for _, p := range st.Peers {
+			peers = append(peers, transferPeerInfo{
+				ID:     p.ID,
+				Name:   p.Name,
+				OS:     p.OS,
+				Role:   "client",
+				Online: p.Online,
+			})
+		}
+		jsonReply(w, map[string]any{"role": "host", "enabled": st.Enabled, "running": st.Running, "peers": peers})
+
 	// ── Local authorized roots & directory browsing ──────────────────────────
 	case r.Method == http.MethodGet && sub == "local/roots":
 		roots, err := localStore.List()
@@ -203,12 +294,12 @@ func (s *Server) clientTransferRequest(w http.ResponseWriter, r *http.Request, p
 
 	// ── Remote peer roots & browsing over direct WireLink mTLS 1.3 ──────────
 	case r.Method == http.MethodGet && sub == "remote/roots":
-		sess := s.activeWireLinkSession(requestConnection(r))
-		if sess == nil {
-			http.Error(w, "请先通过多机协同（WireLink）连接主机", http.StatusConflict)
+		fc, _, err := s.resolveTransferPeer(r, r.URL.Query().Get("peer"), hostMode)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
-		res, err := wirelink.NewFileClient(sess.WireLinkHTTP).ListRoots(r.Context())
+		res, err := fc.ListRoots(r.Context())
 		if err != nil {
 			requestError(w, err)
 			return
@@ -216,12 +307,12 @@ func (s *Server) clientTransferRequest(w http.ResponseWriter, r *http.Request, p
 		jsonReply(w, res)
 
 	case r.Method == http.MethodGet && sub == "remote/list":
-		sess := s.activeWireLinkSession(requestConnection(r))
-		if sess == nil {
-			http.Error(w, "请先通过多机协同（WireLink）连接主机", http.StatusConflict)
+		fc, _, err := s.resolveTransferPeer(r, r.URL.Query().Get("peer"), hostMode)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
-		res, err := wirelink.NewFileClient(sess.WireLinkHTTP).ListDir(r.Context(), r.URL.Query().Get("root"), r.URL.Query().Get("path"))
+		res, err := fc.ListDir(r.Context(), r.URL.Query().Get("root"), r.URL.Query().Get("path"))
 		if err != nil {
 			requestError(w, err)
 			return
@@ -229,19 +320,20 @@ func (s *Server) clientTransferRequest(w http.ResponseWriter, r *http.Request, p
 		jsonReply(w, res)
 
 	case r.Method == http.MethodPost && sub == "remote/mkdir":
-		sess := s.activeWireLinkSession(requestConnection(r))
-		if sess == nil {
-			http.Error(w, "请先通过多机协同（WireLink）连接主机", http.StatusConflict)
-			return
-		}
 		var in struct {
-			Root string `json:"root"`
-			Path string `json:"path"`
+			PeerID string `json:"peer_id,omitempty"`
+			Root   string `json:"root"`
+			Path   string `json:"path"`
 		}
 		if !readJSON(w, r, &in, 16<<10) {
 			return
 		}
-		if err := wirelink.NewFileClient(sess.WireLinkHTTP).Mkdir(r.Context(), in.Root, in.Path); err != nil {
+		fc, _, err := s.resolveTransferPeer(r, in.PeerID, hostMode)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		if err := fc.Mkdir(r.Context(), in.Root, in.Path); err != nil {
 			requestError(w, err)
 			return
 		}
@@ -282,15 +374,16 @@ func (s *Server) clientTransferRequest(w http.ResponseWriter, r *http.Request, p
 		}
 
 	case r.Method == http.MethodPost && sub == "jobs":
-		sess := s.activeWireLinkSession(requestConnection(r))
-		if sess == nil {
-			http.Error(w, "请先通过多机协同（WireLink）连接主机", http.StatusConflict)
-			return
-		}
 		var in wirelink.TransferJobRequest
 		if !readJSON(w, r, &in, 64<<10) {
 			return
 		}
+		fc, parentCtx, err := s.resolveTransferPeer(r, in.PeerID, hostMode)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		in.Mode = "copy" // Strictly verified copy only; never delete source files.
 		if in.JobID == "" {
 			in.JobID = uuid.NewString()
 		}
@@ -299,7 +392,7 @@ func (s *Server) clientTransferRequest(w http.ResponseWriter, r *http.Request, p
 			return
 		}
 		hub := s.ensureTransferHub()
-		jobCtx, cancel := context.WithCancel(sess.Context)
+		jobCtx, cancel := context.WithCancel(parentCtx)
 		initial := wirelink.TransferProgress{
 			JobID:     in.JobID,
 			State:     "running",
@@ -313,7 +406,6 @@ func (s *Server) clientTransferRequest(w http.ResponseWriter, r *http.Request, p
 		hub.mu.Unlock()
 		hub.publish(initial)
 
-		fc := wirelink.NewFileClient(sess.WireLinkHTTP)
 		go func() {
 			defer cancel()
 			_, _ = wirelink.RunTransferJob(jobCtx, localStore, fc, in, func(p wirelink.TransferProgress) {

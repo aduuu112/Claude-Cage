@@ -64,9 +64,10 @@ type HostServer struct {
 	cfg          HostConfig
 	identity     *TLSIdentity
 	pairing      *activePairing
-	onlinePeers  map[string]int                   // spkiPin -> active conn count
-	activeConns  map[string]map[net.Conn]struct{} // spkiPin -> live conns for instant revocation
-	lastTouched  map[string]time.Time             // spkiPin -> last disk persist time
+	onlinePeers    map[string]int                   // spkiPin -> active conn count
+	activeConns    map[string]map[net.Conn]struct{} // spkiPin -> live conns for instant revocation
+	peerTransports map[string]*http.Transport       // peerID -> cached outbound mTLS transport to companion
+	lastTouched    map[string]time.Time             // spkiPin -> last disk persist time
 	mainListener net.Listener
 	pairListener net.Listener
 	mainHTTP     *http.Server
@@ -118,9 +119,10 @@ func NewHostServer(profileDir string, cb HostCallbacks) *HostServer {
 		store:       NewHostStore(profileDir),
 		fileRoots:   NewTransferRootStore(profileDir),
 		callbacks:   cb,
-		onlinePeers: make(map[string]int),
-		activeConns: make(map[string]map[net.Conn]struct{}),
-		lastTouched: make(map[string]time.Time),
+		onlinePeers:    make(map[string]int),
+		activeConns:    make(map[string]map[net.Conn]struct{}),
+		peerTransports: make(map[string]*http.Transport),
+		lastTouched:    make(map[string]time.Time),
 	}
 }
 
@@ -285,6 +287,11 @@ func (h *HostServer) Stop() {
 	disc := h.discovery
 	tr := h.wgTransport
 	conns := h.drainAllConnsLocked()
+	var peerTrs []*http.Transport
+	for id, pt := range h.peerTransports {
+		peerTrs = append(peerTrs, pt)
+		delete(h.peerTransports, id)
+	}
 	h.pairing = nil
 	h.cancel = nil
 	h.runCtx = nil
@@ -293,6 +300,10 @@ func (h *HostServer) Stop() {
 	h.discovery = nil
 	h.wgTransport = nil
 	h.mu.Unlock()
+
+	for _, pt := range peerTrs {
+		pt.CloseIdleConnections()
+	}
 
 	if cancel != nil {
 		cancel()
@@ -426,7 +437,13 @@ func (h *HostServer) RevokePeer(id string) error {
 	h.cfg = updatedCfg
 	tr := h.wgTransport
 	conns := h.drainPeerConnsLocked(removed.SPKIPin)
+	peerTr := h.peerTransports[id]
+	delete(h.peerTransports, id)
 	h.mu.Unlock()
+
+	if peerTr != nil {
+		peerTr.CloseIdleConnections()
+	}
 
 	for _, c := range conns {
 		_ = c.Close()
@@ -438,6 +455,104 @@ func (h *HostServer) RevokePeer(id string) error {
 		h.callbacks.OnPeerRevoked(removed)
 	}
 	return nil
+}
+
+// RunContext returns the active server lifetime context (cancelled on Stop).
+func (h *HostServer) RunContext() context.Context {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.runCtx != nil {
+		return h.runCtx
+	}
+	return context.Background()
+}
+
+// PeerFileClient returns a *FileClient connected over the existing WireGuard
+// tunnel + mTLS 1.3 (strictly pinned to the companion's Ed25519 SPKI pin) to
+// the specified paired companion's /v1/files/* service.
+func (h *HostServer) PeerFileClient(peerID string) (*FileClient, PeerRecord, error) {
+	h.mu.Lock()
+	if !h.running || h.identity == nil || h.wgTransport == nil {
+		h.mu.Unlock()
+		return nil, PeerRecord{}, errors.New("多机协同服务未开启")
+	}
+	dialer, ok := h.wgTransport.(PeerDialer)
+	if !ok {
+		h.mu.Unlock()
+		return nil, PeerRecord{}, errors.New("当前传输通道不支持从主机反向连接副机")
+	}
+	var peer PeerRecord
+	found := false
+	for _, p := range h.cfg.Peers {
+		if p.ID == peerID {
+			peer = p
+			found = true
+			break
+		}
+	}
+	if !found {
+		h.mu.Unlock()
+		return nil, PeerRecord{}, errors.New("未找到已配对副机或权限已撤销")
+	}
+	if peer.WGIP == "" {
+		h.mu.Unlock()
+		return nil, PeerRecord{}, errors.New("副机缺少隧道地址，请重新配对")
+	}
+	if existing := h.peerTransports[peer.ID]; existing != nil {
+		h.mu.Unlock()
+		return NewFileClient(&http.Client{Transport: existing}), peer, nil
+	}
+	hostID := h.identity
+	h.mu.Unlock()
+
+	tlsCfg, err := ClientTLSConfig(hostID, peer.SPKIPin)
+	if err != nil {
+		return nil, PeerRecord{}, err
+	}
+	peerAddr := net.JoinHostPort(peer.WGIP, strconv.Itoa(HostTunnelPort))
+	pt := &http.Transport{
+		Proxy:               nil,
+		MaxIdleConns:        4,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     60 * time.Second,
+		DialTLSContext: func(dctx context.Context, _, _ string) (net.Conn, error) {
+			if !h.isPeerAllowed(peer.SPKIPin) {
+				return nil, errors.New("副机权限已被撤销")
+			}
+			raw, derr := dialer.DialPeerContext(dctx, peerAddr)
+			if derr != nil {
+				return nil, fmt.Errorf("无法连接副机「%s」，请确认副机已保持连接：%w", peer.Name, derr)
+			}
+			tc := tls.Client(raw, tlsCfg.Clone())
+			if herr := tc.HandshakeContext(dctx); herr != nil {
+				_ = raw.Close()
+				return nil, fmt.Errorf("副机身份校验失败：%w", herr)
+			}
+			return tc, nil
+		},
+	}
+
+	h.mu.Lock()
+	stillAllowed := false
+	for _, p := range h.cfg.Peers {
+		if p.ID == peer.ID && EqualSecret(p.SPKIPin, peer.SPKIPin) {
+			stillAllowed = true
+			break
+		}
+	}
+	if !h.running || !stillAllowed {
+		h.mu.Unlock()
+		pt.CloseIdleConnections()
+		return nil, PeerRecord{}, errors.New("副机已断开或已被撤销")
+	}
+	if existing := h.peerTransports[peer.ID]; existing != nil {
+		h.mu.Unlock()
+		pt.CloseIdleConnections()
+		return NewFileClient(&http.Client{Transport: existing}), peer, nil
+	}
+	h.peerTransports[peer.ID] = pt
+	h.mu.Unlock()
+	return NewFileClient(&http.Client{Transport: pt}), peer, nil
 }
 
 // Status returns the current redacted status for GET /api/wirelink/host.

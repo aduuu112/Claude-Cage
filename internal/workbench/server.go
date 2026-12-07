@@ -173,6 +173,7 @@ type Server struct {
 	closeOnce               sync.Once
 	closeErr                error
 	deviceReset             deviceResetHooks
+	transferJobs            *transferJobHub
 	abandonedVMState        func(context.Context, string) (bool, error)
 	controlPublished        bool
 

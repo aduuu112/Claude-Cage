@@ -23,7 +23,6 @@ type remoteGateway struct {
 	remote         bool
 	clientOnly     bool
 	clientShares   map[string]*clientProjectGrant
-	transferJobs   *transferJobHub
 	pluginServices *remotePluginSessionServices
 	approvalAsk    func(context.Context, string, string) (desktop.Scope, bool)
 	uiApprovalAsk  func(context.Context, uiApprovalRequest) (desktop.Scope, bool)

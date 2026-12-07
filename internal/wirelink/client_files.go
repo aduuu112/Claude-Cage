@@ -46,14 +46,13 @@ type TransferProgress struct {
 	JobID       string `json:"job_id"`
 	State       string `json:"state"` // "running" | "completed" | "failed" | "canceled"
 	Direction   string `json:"direction"`
-	Mode        string `json:"mode"` // "copy" | "archive_move"
+	Mode        string `json:"mode"` // always "copy" (source files are never deleted)
 	CurrentFile string `json:"current_file"`
 	FilesDone   int    `json:"files_done"`
 	FilesTotal  int    `json:"files_total"`
 	BytesDone   int64  `json:"bytes_done"`
 	BytesTotal  int64  `json:"bytes_total"`
 	SpeedBPS    int64  `json:"speed_bps"`
-	FreedBytes  int64  `json:"freed_bytes"`
 	Error       string `json:"error,omitempty"`
 }
 
@@ -161,46 +160,6 @@ func (c *FileClient) HashFile(ctx context.Context, rootID, relPath string) (stri
 func (c *FileClient) Mkdir(ctx context.Context, rootID, relPath string) error {
 	body, _ := json.Marshal(map[string]string{"root": rootID, "path": relPath})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, wireLinkBaseURL+"/v1/files/mkdir", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return readRemoteError(resp)
-	}
-	return nil
-}
-
-func (c *FileClient) TrashPath(ctx context.Context, rootID, relPath, expectedSHA string) error {
-	body, _ := json.Marshal(map[string]string{
-		"root":            rootID,
-		"path":            relPath,
-		"expected_sha256": expectedSHA,
-	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, wireLinkBaseURL+"/v1/files/trash", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return readRemoteError(resp)
-	}
-	return nil
-}
-
-func (c *FileClient) RemoveEmptyDir(ctx context.Context, rootID, relPath string) error {
-	body, _ := json.Marshal(map[string]string{"root": rootID, "path": relPath})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, wireLinkBaseURL+"/v1/files/rmdir-empty", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -492,11 +451,12 @@ func (c *FileClient) DownloadFile(
 	return gotSHA, n, nil
 }
 
-// TransferJobRequest describes a high-level copy or archive_move job.
+// TransferJobRequest describes a verified copy job across WireLink.
 type TransferJobRequest struct {
 	JobID          string   `json:"job_id"`
+	PeerID         string   `json:"peer_id,omitempty"`
 	Direction      string   `json:"direction"` // "local_to_remote" | "remote_to_local"
-	Mode           string   `json:"mode"`      // "copy" | "archive_move"
+	Mode           string   `json:"mode"`      // "copy" (default)
 	SourceRootID   string   `json:"source_root"`
 	SourcePaths    []string `json:"source_paths"`
 	DestRootID     string   `json:"dest_root"`
@@ -510,8 +470,8 @@ type plannedFile struct {
 	size    int64
 }
 
-// RunTransferJob executes a validated copy or archive_move job across WireLink,
-// emitting progress updates via onProgress.
+// RunTransferJob executes a SHA-256-verified copy job across WireLink without
+// ever deleting or modifying source files, emitting progress via onProgress.
 func RunTransferJob(
 	ctx context.Context,
 	localStore *TransferRootStore,
@@ -519,6 +479,9 @@ func RunTransferJob(
 	req TransferJobRequest,
 	onProgress func(TransferProgress),
 ) (TransferProgress, error) {
+	if req.Mode == "" {
+		req.Mode = "copy"
+	}
 	prog := TransferProgress{
 		JobID:     req.JobID,
 		State:     "running",
@@ -540,8 +503,8 @@ func RunTransferJob(
 		emit()
 		return prog, err
 	}
-	if req.Mode != "copy" && req.Mode != "archive_move" {
-		return fail(errors.New("传输模式必须是 copy 或 archive_move"))
+	if req.Mode != "copy" {
+		return fail(errors.New("仅支持安全复制传输，不会删除源文件"))
 	}
 	if len(req.SourcePaths) == 0 {
 		return fail(errors.New("请至少选择一个文件或文件夹"))
@@ -561,7 +524,6 @@ func RunTransferJob(
 	}
 
 	var plan []plannedFile
-	var srcDirs []string
 	var localRoot TransferRoot
 	var destFreeBytes uint64
 	var targetOS string
@@ -609,7 +571,6 @@ func RunTransferJob(
 				plan = append(plan, plannedFile{srcRel: rel, destRel: dRel, size: info.Size()})
 				continue
 			}
-			srcDirs = append(srcDirs, rel)
 			err = fs.WalkDir(osRoot.FS(), rel, func(p string, d fs.DirEntry, werr error) error {
 				if werr != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 || strings.HasSuffix(d.Name(), partSuffix) || d.Name() == ".DS_Store" {
 					if d != nil && d.IsDir() && d.Type()&os.ModeSymlink != 0 {
@@ -650,12 +611,8 @@ func RunTransferJob(
 			if cerr != nil || rel == "" {
 				return fail(errors.New("对端源路径无效"))
 			}
-			isDir, cerr := collectRemoteFiles(ctx, remote, req.SourceRootID, rel, joinRel(destDir, path.Base(rel)), &plan)
-			if cerr != nil {
+			if _, cerr := collectRemoteFiles(ctx, remote, req.SourceRootID, rel, joinRel(destDir, path.Base(rel)), &plan); cerr != nil {
 				return fail(cerr)
-			}
-			if isDir {
-				srcDirs = append(srcDirs, rel)
 			}
 		}
 
@@ -696,8 +653,7 @@ func RunTransferJob(
 		}
 	}
 
-	// Execute all file transfers with SHA-256 verification before touching any source file.
-	verifiedSHAs := make(map[string]string, len(plan))
+	// Execute all file transfers with SHA-256 verification; source files are never deleted.
 	for _, item := range plan {
 		if ctx.Err() != nil {
 			prog.State = "canceled"
@@ -707,11 +663,10 @@ func RunTransferJob(
 		prog.CurrentFile = item.srcRel
 		emit()
 		tid := deterministicTransferID(req.Direction, req.DestRootID, item.destRel, item.size)
-		var sha string
 		if req.Direction == "local_to_remote" {
-			sha, _, err = remote.UploadFile(ctx, localRoot, item.srcRel, req.DestRootID, item.destRel, tid, -1, conflict, addBytes)
+			_, _, err = remote.UploadFile(ctx, localRoot, item.srcRel, req.DestRootID, item.destRel, tid, -1, conflict, addBytes)
 		} else {
-			sha, _, err = remote.DownloadFile(ctx, req.SourceRootID, item.srcRel, localRoot, item.destRel, tid, conflict, addBytes)
+			_, _, err = remote.DownloadFile(ctx, req.SourceRootID, item.srcRel, localRoot, item.destRel, tid, conflict, addBytes)
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -723,42 +678,8 @@ func RunTransferJob(
 			emit()
 			return prog, err
 		}
-		verifiedSHAs[item.srcRel] = sha
 		prog.FilesDone++
 		emit()
-	}
-
-	// Only after 100% of files pass SHA-256 commit do we safely move each verified
-	// source file individually to Trash (verifying its SHA-256 again so newly added
-	// or modified files during a long transfer are NEVER lost), then prune only
-	// directories that have become completely empty.
-	if req.Mode == "archive_move" {
-		for _, item := range plan {
-			expectedSHA := verifiedSHAs[item.srcRel]
-			if req.Direction == "local_to_remote" {
-				if err := SafeTrashInRoot(localRoot, item.srcRel, expectedSHA); err != nil {
-					prog.State = "failed"
-					prog.Error = "文件已安全复制到目标端，但源文件移入废纸篓失败：" + err.Error()
-					emit()
-					return prog, err
-				}
-			} else {
-				if err := remote.TrashPath(ctx, req.SourceRootID, item.srcRel, expectedSHA); err != nil {
-					prog.State = "failed"
-					prog.Error = "文件已安全复制到本机，但对端源文件移入废纸篓失败：" + err.Error()
-					emit()
-					return prog, err
-				}
-			}
-		}
-		for _, dir := range srcDirs {
-			if req.Direction == "local_to_remote" {
-				_ = RemoveEmptyDirInRoot(localRoot, dir)
-			} else {
-				_ = remote.RemoveEmptyDir(ctx, req.SourceRootID, dir)
-			}
-		}
-		prog.FreedBytes = totalBytes
 	}
 
 	prog.State = "completed"
