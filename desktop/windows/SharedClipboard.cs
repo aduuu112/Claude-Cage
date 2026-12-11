@@ -16,6 +16,7 @@ internal static class SharedClipboard
     private static readonly System.Windows.Forms.Timer timer = new() { Interval = 1000 };
     private static bool watching, loaded, collecting;
     private static string? lastImageDigest;
+    private static int writeTextGeneration;
 
     // Windows clipboard locks briefly during Clipboard History, Snipping Tool,
     // or remote-desktop sync; retry ExternalException instead of aborting sync.
@@ -30,6 +31,37 @@ internal static class SharedClipboard
 
     internal static void WithRetry(Action operation) =>
         WithRetry(() => { operation(); return true; });
+
+    // Non-blocking async retry on the WinForms STA UI thread: avoids WinForms'
+    // hidden 1s synchronous SetText retry loop and yields the UI message loop
+    // between retries so WebView2 never stalls under rapid selection bursts.
+    internal static async Task WithRetryAsync(Action operation, CancellationToken token = default)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                operation();
+                return;
+            }
+            catch (ExternalException) when (attempt < 8)
+            {
+                await Task.Delay(25 + attempt * 25, token);
+            }
+        }
+    }
+
+    internal static async Task WriteTextAsync(string? text, CancellationToken token = default)
+    {
+        var current = ++writeTextGeneration;
+        await WithRetryAsync(() =>
+        {
+            if (current != writeTextGeneration) return;
+            if (!string.IsNullOrEmpty(text)) Clipboard.SetDataObject(text, copy: true, retryTimes: 1, retryDelay: 0);
+            else Clipboard.Clear();
+        }, token);
+    }
 
     internal static byte[]? ReadPngBytes()
     {
@@ -322,7 +354,7 @@ internal static class SharedClipboard
                 var existing = RichText(WithRetry(Clipboard.GetDataObject));
                 if (existing == null || existing.Replace("\r\n", "\n") != value.Replace("\r\n", "\n"))
                 {
-                    WithRetry(() => { if (value.Length == 0) Clipboard.Clear(); else Clipboard.SetText(value); });
+                    await WriteTextAsync(value, token);
                 }
             }
             else throw new InvalidDataException("剪贴板格式无效");

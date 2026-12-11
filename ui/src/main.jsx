@@ -2755,7 +2755,7 @@ function App() {
                     ? status.job.message
                     : running
                       ? status.ready
-                        ? isRemoteClient() ? "文件保存在云端" : ""
+                        ? isWireLinkCompanion ? "" : isRemoteClient() ? "文件保存在云端" : ""
                         : "环境运行中 · 浏览器待恢复"
                       : "")} />
               </span>

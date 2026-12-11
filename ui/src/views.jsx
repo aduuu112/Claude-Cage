@@ -18,7 +18,7 @@ import RFB from "../.generated/novnc/core/rfb.js";
 import { api, writeClipboard, nativeAvailable } from "./api";
 import { runtimeSocketURL } from "./client-context.mjs";
 import { readClipboardContent, transferFiles, hasFiles, imagePayload, prepareClipboardPaste, sendImage } from "./image-transfer";
-import { terminalClipboardText } from "./terminal-clipboard.mjs";
+import { createTerminalClipboardWriter, terminalClipboardText } from "./terminal-clipboard.mjs";
 import { openTerminalStream } from "./terminal-stream.mjs";
 import { sendFiles, shellFilePaths } from "./file-transfer";
 import { installRemoteInput } from "./remote-input";
@@ -495,14 +495,16 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
     });
     socket.current = ws;
     resizeTerminal.current = resize;
-    const clipboardHandler = terminal.parser.registerOscHandler(52, async (data) => {
+    const clipboardWriter = createTerminalClipboardWriter({
+      write: writeClipboard,
+      onCopied: () => onStatus("已复制终端选中文本"),
+      onFailed: () => onStatus("无法写入本机剪贴板"),
+    });
+    const clipboardHandler = terminal.parser.registerOscHandler(52, (data) => {
       if (disposed || replayingHistory.current || !visibleRef.current || !focusedRef.current || !box.current?.contains(document.activeElement)) return true;
       const text = terminalClipboardText(data);
       if (text === undefined) return true;
-      try {
-        await writeClipboard(text);
-        if (!disposed) onStatus("已复制终端选中文本");
-      } catch { if (!disposed) onStatus("无法写入本机剪贴板"); }
+      clipboardWriter.write(text);
       return true;
     });
     const send = (data) => {
@@ -589,9 +591,7 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
           : translate("当前程序接管了鼠标。请按住 {0} 拖选文字，再复制。", isMac ? "Option" : "Shift"));
         return;
       }
-      void writeClipboard(text)
-        .then(() => onStatus("已复制终端选中文本"))
-        .catch(() => onStatus("无法写入本机剪贴板"));
+      clipboardWriter.write(text);
     };
     const onCopy = (event) => {
       if (!visibleRef.current || !focusedRef.current) return;
@@ -680,6 +680,7 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
       revealStartup.current = null;
       startupRender.dispose();
       clipboardHandler.dispose();
+      clipboardWriter.dispose();
       host.removeEventListener("paste", onPaste, true);
       host.removeEventListener("copy", onCopy, true);
       host.removeEventListener("dragover", onDragOver);

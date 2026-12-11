@@ -11,3 +11,48 @@ export function terminalClipboardText(data) {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch { /* Ignore malformed terminal output. */ }
 }
+
+// Serializes terminal clipboard writes (at most one IPC call in flight) and
+// collapses bursts to the latest selection so OSC 52 handlers return true
+// synchronously without pausing xterm.js or flooding native clipboard locks.
+export function createTerminalClipboardWriter({ write, onCopied, onFailed }) {
+  let inFlight = false;
+  let hasPending = false;
+  let pendingText = "";
+  let disposed = false;
+
+  const drain = async () => {
+    if (inFlight || disposed) return;
+    inFlight = true;
+    try {
+      while (!disposed && hasPending) {
+        const text = pendingText;
+        hasPending = false;
+        pendingText = "";
+        try {
+          await write(text);
+          if (!disposed && !hasPending) onCopied?.();
+        } catch {
+          if (!disposed && !hasPending) onFailed?.();
+        }
+      }
+    } finally {
+      inFlight = false;
+      if (!disposed && hasPending) void drain();
+    }
+  };
+
+  return {
+    write(text) {
+      if (disposed) return;
+      pendingText = text;
+      hasPending = true;
+      void drain();
+    },
+    dispose() {
+      disposed = true;
+      hasPending = false;
+      pendingText = "";
+    },
+  };
+}

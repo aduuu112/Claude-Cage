@@ -755,7 +755,7 @@ internal sealed class MainWindow : Form
                     break;
                 }
                 case "clipboardWrite":
-                    SharedClipboard.WithRetry(() => { if (request.Text("text") is { Length: > 0 } text) Clipboard.SetText(text); else Clipboard.Clear(); });
+                    await SharedClipboard.WriteTextAsync(request.Text("text"), lifetime.Token);
                     result = true; break;
                 case "refreshLanguage":
                     await InterfaceLanguage.Refresh();
